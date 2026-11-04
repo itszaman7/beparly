@@ -16,7 +16,7 @@ type AuthContextValue = {
   restoring: boolean;
   restoreError: string | null;
   retryRestore: () => Promise<void>;
-  refreshBusinesses: () => Promise<void>;
+  refreshBusinesses: (preferredBusinessId?: number) => Promise<void>;
   signIn: (phone: string, password: string) => Promise<void>;
   selectBusiness: (businessId: number) => void;
   signOut: () => Promise<void>;
@@ -88,12 +88,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     restoring,
     restoreError,
     retryRestore,
-    async refreshBusinesses() {
+    async refreshBusinesses(preferredBusinessId) {
       if (!session) return;
       const result = await api.me(session.token);
       setSession((current) => current?.token === session.token
-        ? newSession({ ...result, token: current.token }, current.account?.business.id)
+        ? newSession({ ...result, token: current.token }, preferredBusinessId ?? current.account?.business.id)
         : current);
+      if (preferredBusinessId && result.businesses.some((item) => item.id === preferredBusinessId)) {
+        await sessionStorage.saveBusinessId(preferredBusinessId);
+      }
     },
     async signIn(phone, password) {
       await acceptAuth(await api.login({ phone, password }));

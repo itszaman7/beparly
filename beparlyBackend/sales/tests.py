@@ -1,9 +1,11 @@
 import uuid
 import json
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
+from django.db import close_old_connections, connection
 
 from accounting.models import Contact, DueDateChange, IncomeCategory, MoneyAccount
 from accounting.due_views import effective_date
@@ -15,7 +17,7 @@ from products.models import Product, ProductUnit
 from stockkeeper.models import StockBalance, StockLocation, StockMovement
 from stockkeeper.services import receive
 
-from .models import Sale, SalePayment, SaleReturn
+from .models import ChallanSequence, Sale, SalePayment, SaleReturn
 from .services import SaleError, cancel_sale, create_sale, collect_sale, return_sale, serialize_sale
 from .return_workflow import receive_credited_goods, refund_credited_sale
 
@@ -47,6 +49,8 @@ class SalePostingTests(TestCase):
         command = uuid.uuid4()
         sale = create_sale(self.business, self.owner, command, self.payload())
         self.assertEqual(sale.invoice_number, 'S-001')
+        self.assertEqual(sale.challan_number, 'DC-001')
+        self.assertEqual(sale.initial_advance, Decimal('20.00'))
         self.assertEqual(sale.total, Decimal('20.00'))
         self.assertEqual(sale.paid, Decimal('20.00'))
         self.assertEqual(sale.payment_status, 'paid')
@@ -54,6 +58,64 @@ class SalePostingTests(TestCase):
         self.assertEqual(SalePayment.objects.filter(sale=sale).count(), 1)
         self.assertEqual(StockMovement.objects.filter(reference_id=sale.pk, type='sale').count(), 1)
         self.assertEqual(create_sale(self.business, self.owner, command, self.payload()).pk, sale.pk)
+        self.assertEqual(ChallanSequence.objects.get(business=self.business).value, 1)
+
+    def test_challan_number_and_advance_survive_later_collection(self):
+        customer = Contact.objects.create(business=self.business, name='Buyer', is_customer=True)
+        first = create_sale(self.business, self.owner, uuid.uuid4(), self.payload(
+            customer_id=str(customer.pk), paid='5.00'))
+        second = create_sale(self.business, self.owner, uuid.uuid4(), self.payload(
+            customer_id=str(customer.pk), paid='0', mode='quick'))
+        self.assertEqual((first.challan_number, second.challan_number), ('DC-001', 'DC-002'))
+        collect_sale(first, self.owner, uuid.uuid4(), '10.00', self.cash)
+        first.refresh_from_db()
+        self.assertEqual(first.initial_advance, Decimal('5.00'))
+        self.assertEqual(first.total - first.initial_advance, Decimal('15.00'))
+        self.assertEqual(serialize_sale(first)['challan_number'], 'DC-001')
+
+    def test_challan_sequence_is_scoped_to_shop_and_pdf_is_authorized(self):
+        sale = create_sale(self.business, self.owner, uuid.uuid4(), self.payload())
+        other = Business.objects.create(name='Other shop')
+        BusinessMember.objects.create(user=self.owner, business=other, role=BusinessMember.OWNER)
+        setup_business(other)
+        other_location = StockLocation.objects.get(business=other, is_default=True)
+        other_location.address = 'Other shop, Dhaka'
+        other_location.save(update_fields=['address'])
+        other_product = Product.objects.create(business=other, name='Soap', sku='OTHER-SOAP',
+            base_unit='Piece', retail_price=Decimal('10'), purchase_price=Decimal('4'))
+        receive(other_product, other_location, Decimal('2'), Decimal('4'), self.owner, uuid.uuid4())
+        other_cash = MoneyAccount.objects.get(business=other, is_default=True)
+        other_category = create_financial_category(other, self.owner, 'Sales', 'income')
+        other_sale = create_sale(other, self.owner, uuid.uuid4(), {
+            **self.payload(), 'location_id': other_location.pk, 'income_category_id': other_category.pk,
+            'account_id': str(other_cash.pk), 'lines': [{'product_id': str(other_product.pk), 'quantity': '2'}]})
+        self.assertEqual(other_sale.challan_number, 'DC-001')
+        path = f'/api/v1/businesses/{self.business.pk}/sales/{sale.pk}/documents/challan/'
+        self.assertEqual(self.client.get(path).status_code, 401)
+        auth = {'HTTP_AUTHORIZATION': f'Bearer {AuthSession.issue(self.owner)}'}
+        response = self.client.get(path, **auth)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.content.startswith(b'%PDF-'))
+        self.assertEqual(self.client.get(path.replace(f'/{self.business.pk}/', f'/{other.pk}/'), **auth).status_code, 404)
+        self.assertEqual(self.client.get(path + '?paper=80mm', **auth).status_code, 400)
+
+    def test_historical_backfill_uses_checkout_payment(self):
+        from importlib import import_module
+        from django.apps import apps
+
+        customer = Contact.objects.create(business=self.business, name='Buyer', is_customer=True)
+        first = create_sale(self.business, self.owner, uuid.uuid4(), self.payload(
+            customer_id=str(customer.pk), paid='5.00'))
+        second = create_sale(self.business, self.owner, uuid.uuid4(), self.payload())
+        collect_sale(first, self.owner, uuid.uuid4(), '10.00', self.cash)
+        Sale.objects.filter(pk__in=[first.pk, second.pk]).update(challan_number='', initial_advance=0)
+        ChallanSequence.objects.filter(business=self.business).delete()
+        import_module('sales.migrations.0012_delivery_challan').backfill(apps, None)
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual((first.challan_number, second.challan_number), ('DC-001', 'DC-002'))
+        self.assertEqual(first.initial_advance, Decimal('5.00'))
+        self.assertEqual(ChallanSequence.objects.get(business=self.business).value, 2)
 
     def test_command_replay_rejects_changed_payload_without_second_posting(self):
         command = uuid.uuid4()
@@ -443,6 +505,7 @@ class SalePostingTests(TestCase):
         self.assertEqual(self.client.get(path.replace(str(self.business.pk), str(other.pk), 1),
                                          HTTP_AUTHORIZATION=f'Bearer {staff_token}').status_code, 404)
 
+
     def test_sales_hub_summary_uses_net_sale_after_return(self):
         customer = Contact.objects.create(business=self.business, name='Return buyer', is_customer=True)
         sale = create_sale(self.business, self.owner, uuid.uuid4(), self.payload(
@@ -497,3 +560,36 @@ class SalePostingTests(TestCase):
         other = Business.objects.create(name='Private shop')
         self.assertEqual(self.client.get(path.replace(str(self.business.pk), str(other.pk), 1),
                                          HTTP_AUTHORIZATION=f'Bearer {staff_token}').status_code, 404)
+
+
+class ConcurrentChallanTests(TransactionTestCase):
+    def test_simultaneous_checkouts_allocate_distinct_numbers(self):
+        if connection.vendor != 'postgresql':
+            self.skipTest('Concurrent row locking requires PostgreSQL.')
+        owner = User.objects.create_user(phone='01777770000', password='OwnerPass#83')
+        business = Business.objects.create(name='Concurrent shop')
+        BusinessMember.objects.create(user=owner, business=business, role=BusinessMember.OWNER)
+        setup_business(business)
+        location = StockLocation.objects.get(business=business, is_default=True)
+        location.address = 'Main Shop, Dhaka'
+        location.save(update_fields=['address'])
+        account = MoneyAccount.objects.get(business=business, is_default=True)
+        category = create_financial_category(business, owner, 'Sales', 'income')
+        product = Product.objects.create(business=business, name='Soap', sku='CONCURRENT-SOAP',
+            base_unit='Piece', retail_price=Decimal('10'), purchase_price=Decimal('4'))
+        receive(product, location, Decimal('5'), Decimal('4'), owner, uuid.uuid4())
+        payload = {'mode': 'quick', 'location_id': location.pk,
+            'income_category_id': category.pk, 'paid': '10.00', 'account_id': str(account.pk),
+            'lines': [{'product_id': str(product.pk), 'quantity': '1'}]}
+
+        def checkout(_):
+            close_old_connections()
+            try:
+                return create_sale(business, owner, uuid.uuid4(), payload).challan_number
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            numbers = list(pool.map(checkout, range(2)))
+        self.assertEqual(set(numbers), {'DC-001', 'DC-002'})
+        self.assertEqual(ChallanSequence.objects.get(business=business).value, 2)

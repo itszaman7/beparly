@@ -1,6 +1,6 @@
 # Beparly API
 
-The account API uses Django 6.1. Registration creates a user with no business profile. A user can create multiple independent business profiles and choose one in the app. Owners can create employee logins within a selected profile; employees cannot manage users. Bangladeshi mobile numbers entered as `01XXXXXXXXX`, `8801XXXXXXXXX`, or `+8801XXXXXXXXX` are stored as `01XXXXXXXXX`; spaces, hyphens, periods, and parentheses are accepted as separators.
+The account API uses Django 6.1. Administrators provision the first business and user. Existing owners can create additional independent shops in the app and choose which one to use. Administrators provision employee logins; owners can manage employee permissions within a selected shop. Bangladeshi mobile numbers entered as `01XXXXXXXXX`, `8801XXXXXXXXX`, or `+8801XXXXXXXXX` are stored as `01XXXXXXXXX`; spaces, hyphens, periods, and parentheses are accepted as separators.
 
 Each business profile has its own ID. Location endpoints require that ID and verify the user's membership. Product, stock, and transaction endpoints added later must do the same. The account API never infers a business from the first membership.
 
@@ -23,12 +23,12 @@ The previous `db.sqlite3` file is no longer used by default. `DB_ENGINE=sqlite3`
 
 ## Authentication endpoints
 
-- `POST auth/register/`: `phone`, `password`, optional `username`
+- Initial registration is handled by an administrator; there is no public registration endpoint.
 - `POST auth/login/`: `phone`, `password`
 - `POST auth/logout/`: Bearer token
 - `GET auth/me/`: Bearer token; returns the user and their business profiles
-- `GET/POST businesses/`: Bearer token; POST creates a profile with `name` and owner membership
-- `GET/POST businesses/<business_id>/employees/`: owner Bearer token for that business; POST uses `phone`, `password`, optional `username`
+- `GET/POST businesses/`: Bearer token; POST requires an existing owner membership and creates a new shop with `name`, `address`, optional `phone`, owner membership, default location and accounting setup
+- `GET businesses/<business_id>/employees/`: owner Bearer token for that business; employees are created by an administrator
 - `PATCH businesses/<business_id>/employees/<user_id>/permissions/`: owner sets `can_manage_locations` to `true` or `false`
 
 ## Shops and warehouses

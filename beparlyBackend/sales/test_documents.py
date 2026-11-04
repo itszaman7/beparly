@@ -6,6 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from reportlab.pdfgen import canvas
+from reportlab.lib.pagesizes import A4, A5
 from PIL import Image
 
 from .documents import _money, render_sale_document
@@ -25,6 +26,7 @@ class SaleDocumentTests(TestCase):
                                      unit_name='piece', quantity=Decimal('2'), unit_price=Decimal('1000'),
                                      line_total=Decimal('2000')) for index in range(count))
         return SimpleNamespace(business=business, invoice_number='INV-2026-0123', invoice_date=date(2026, 10, 25),
+                               challan_number='DC-001', initial_advance=Decimal('500'),
                                customer_name_snapshot='Example Customer', customer_phone_snapshot='01711000000',
                                customer_address_snapshot={'city': 'Dhaka'}, billing_address={}, delivery_address={},
                                subtotal=Decimal(2000 * count), discount=Decimal('100'), delivery_fee=Decimal('80'),
@@ -41,6 +43,28 @@ class SaleDocumentTests(TestCase):
                 pdf = render_sale_document(sale, kind)
                 self.assertTrue(pdf.startswith(b'%PDF-'))
                 self.assertGreater(len(pdf), 1000)
+
+    def test_challan_papers_snapshots_and_pagination(self):
+        from pypdf import PdfReader
+        from .challan_documents import amount_in_words
+
+        sale = self.sale()
+        self.assertEqual(amount_in_words(Decimal('2480.50')), 'Two Thousand Four Hundred Eighty Taka and Fifty Paisa Only')
+        for paper, expected in (('A4', A4), ('A5', A5)):
+            with self.subTest(paper=paper):
+                sale.business.invoice_paper = paper
+                pdf = render_sale_document(sale, 'challan')
+                reader = PdfReader(BytesIO(pdf))
+                self.assertAlmostEqual(float(reader.pages[0].mediabox.width), expected[0], delta=0.2)
+                self.assertIn('DC-001', reader.pages[0].extract_text())
+                self.assertIn('500.00', reader.pages[0].extract_text())
+                self.assertIn('Delivered By', reader.pages[0].extract_text())
+                self.assertIn('Received By', reader.pages[0].extract_text())
+                self.assertNotIn('Authorized Signature', reader.pages[0].extract_text())
+                sale.paid = Decimal('1000')
+                self.assertIn('500.00', PdfReader(BytesIO(render_sale_document(sale, 'challan'))).pages[0].extract_text())
+        sale.lines = Rows(sale.lines * 35)
+        self.assertGreater(len(PdfReader(BytesIO(render_sale_document(sale, 'challan', 'A5'))).pages), 1)
 
     def test_paper_variants_have_expected_geometry(self):
         import re

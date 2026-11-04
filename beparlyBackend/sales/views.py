@@ -344,10 +344,10 @@ def sale_return_refund(request, business_id, sale_id, return_id):
 def sale_document(request, business_id, sale_id, kind):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
-    if kind not in ('invoice', 'receipt', 'label'):
+    if kind not in ('invoice', 'receipt', 'label', 'challan'):
         return error('not_found', 'Document not found.', 404)
     paper = request.GET.get('paper')
-    if kind != 'label' and paper and paper not in (('A4', 'A5') if kind == 'invoice' else ('58mm', '80mm')):
+    if kind != 'label' and paper and paper not in (('A4', 'A5') if kind in ('invoice', 'challan') else ('58mm', '80mm')):
         return error('invalid_input', 'Choose a supported paper size.')
     member, session, problem = member_for(request, business_id)
     if problem:
@@ -362,5 +362,5 @@ def sale_document(request, business_id, sale_id, kind):
     except ImportError:
         return error('server_configuration', 'PDF documents are not configured.', 503)
     response = HttpResponse(pdf, content_type='application/pdf')
-    response['Content-Disposition'] = f'inline; filename="{sale.invoice_number}-{kind}.pdf"'
+    response['Content-Disposition'] = f'inline; filename="{sale.challan_number if kind == "challan" else sale.invoice_number}-{kind}.pdf"'
     return response

@@ -122,7 +122,7 @@ def record_notes(business, entity_type, record_id):
 def batch_document(request, business_id, entity_type, kind):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
-    if kind not in (('invoice', 'label') if entity_type == 'sale' else ('summary',)):
+    if kind not in (('invoice', 'label', 'challan') if entity_type == 'sale' else ('summary',)):
         return error('not_found', 'Document not found.', 404)
     member, _, problem = (sale_member_for if entity_type == 'sale' else purchase_access)(request, business_id)
     if problem:

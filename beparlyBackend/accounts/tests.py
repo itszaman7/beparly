@@ -218,14 +218,55 @@ class AccountApiTests(TestCase):
                                    content_type='application/json', HTTP_AUTHORIZATION=f'Bearer {employee_token}')
         self.assertEqual(denied.status_code, 403)
 
-    def test_business_creation_and_opening_cash_cannot_be_posted_by_app(self):
-        from accounting.models import JournalEntry
+    def test_existing_owner_can_create_shop_with_separate_setup(self):
+        from accounting.models import JournalEntry, MoneyAccount
+        from stockkeeper.models import StockLocation
 
         token = self.create_user_token()
-        created = self.post_json('/api/v1/businesses/', {'name': 'With cash', 'opening_cash': '1500.25'}, token)
-        self.assertEqual(created.status_code, 405, created.content)
-        self.assertFalse(Business.objects.filter(name='With cash').exists())
-        self.assertEqual(JournalEntry.objects.count(), 0)
+        first_id = self.create_business(token, 'First shop')
+        created = self.post_json('/api/v1/businesses/', {
+            'name': '  Second shop  ', 'address': '  12 Market Road  ', 'phone': '01712345678',
+        }, token)
+        self.assertEqual(created.status_code, 201, created.content)
+        second = created.json()['business']
+        self.assertNotEqual(second['id'], first_id)
+        self.assertEqual((second['name'], second['address'], second['role']),
+                         ('Second shop', '12 Market Road', 'owner'))
+        self.assertTrue(BusinessMember.objects.filter(business_id=second['id'], user__phone='01712345678',
+                                                      role=BusinessMember.OWNER).exists())
+        self.assertEqual(StockLocation.objects.get(business_id=second['id'], is_default=True).address, '12 Market Road')
+        self.assertTrue(MoneyAccount.objects.filter(business_id=second['id'], is_default=True).exists())
+        self.assertEqual(JournalEntry.objects.filter(business_id=second['id']).count(), 0)
+        self.assertEqual(len(self.client.get('/api/v1/businesses/', HTTP_AUTHORIZATION=f'Bearer {token}').json()['businesses']), 2)
+
+    def test_shop_creation_rejects_unowned_users_and_invalid_payloads(self):
+        token = self.create_user_token()
+        path = '/api/v1/businesses/'
+        self.assertEqual(self.post_json(path, {'name': 'No owner', 'address': 'Dhaka'}).status_code, 401)
+        self.assertEqual(self.post_json(path, {'name': 'No owner', 'address': 'Dhaka'}, token).status_code, 403)
+        first_id = self.create_business(token, 'First shop')
+        employee = User.objects.create_user('01812345678', password='EmployeePass#89')
+        BusinessMember.objects.create(user=employee, business_id=first_id, role=BusinessMember.EMPLOYEE)
+        employee_token = AuthSession.issue(employee)
+        self.assertEqual(self.post_json(path, {'name': 'Staff shop', 'address': 'Dhaka'}, employee_token).status_code, 403)
+        for payload in ({'name': '', 'address': 'Dhaka'}, {'name': 'No address', 'address': ' '},
+                        {'name': 'With cash', 'address': 'Dhaka', 'opening_cash': '1500.25'}):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.post_json(path, payload, token).status_code, 400)
+        self.assertEqual(Business.objects.count(), 1)
+
+    def test_owner_can_rename_selected_shop_only(self):
+        token = self.create_user_token()
+        first_id = self.create_business(token, 'First shop')
+        second_id = self.create_business(token, 'Second shop')
+        path = f'/api/v1/businesses/{second_id}/profile/'
+        changed = self.client.patch(path, data=json.dumps({'name': '  Renamed shop  '}),
+                                    content_type='application/json', HTTP_AUTHORIZATION=f'Bearer {token}')
+        self.assertEqual(changed.status_code, 200, changed.content)
+        self.assertEqual(changed.json()['business']['name'], 'Renamed shop')
+        self.assertEqual(Business.objects.get(pk=first_id).name, 'First shop')
+        self.assertEqual(self.client.patch(path, data=json.dumps({'name': ' '}),
+            content_type='application/json', HTTP_AUTHORIZATION=f'Bearer {token}').status_code, 400)
 
     def test_employees_are_scoped_to_business(self):
         owner = self.create_user_token()
@@ -265,8 +306,8 @@ class AccountApiTests(TestCase):
         }).status_code, 404)
         self.assertEqual(User.objects.count(), 1)
         self.assertEqual(Business.objects.count(), 0)
-        self.assertEqual(self.post_json('/api/v1/businesses/', {'name': 'Unauthorized'}).status_code, 405)
-        self.assertEqual(self.post_json('/api/v1/businesses/', {'name': 'New shop'}, owner).status_code, 405)
+        self.assertEqual(self.post_json('/api/v1/businesses/', {'name': 'Unauthorized'}).status_code, 401)
+        self.assertEqual(self.post_json('/api/v1/businesses/', {'name': 'New shop'}, owner).status_code, 403)
         self.assertEqual(Business.objects.count(), 0)
 
     def test_cors_allows_only_configured_web_preview(self):

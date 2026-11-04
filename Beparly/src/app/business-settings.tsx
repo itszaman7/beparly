@@ -1,5 +1,5 @@
 import * as ImagePicker from 'expo-image-picker';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { Image, Pressable, StyleSheet, Switch, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -11,14 +11,18 @@ import { api, resolveAssetUrl } from '@/services/api';
 import { blurWebFocus } from '@/utils/web-focus';
 
 export default function BusinessSettings() {
+  const { businessId } = useLocalSearchParams<{ businessId?: string }>();
   const { session, refreshBusinesses } = useAuth();
-  const id = session?.account?.business.id;
-  const owner = session?.account?.role === 'owner';
+  const requestedId = businessId ? Number(businessId) : session?.account?.business.id;
+  const business = session?.businesses.find((item) => item.id === requestedId);
+  const id = business?.id;
+  const owner = business?.role === 'owner';
+  const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
   const [showSymbol, setShowSymbol] = useState(true);
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
-  const [saved, setSaved] = useState({ phone: '', address: '', showSymbol: true });
+  const [saved, setSaved] = useState({ name: '', phone: '', address: '', showSymbol: true });
   const [busy, setBusy] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [message, setMessage] = useState('');
@@ -26,8 +30,8 @@ export default function BusinessSettings() {
   const load = useCallback(async () => {
     if (!session || !id) return;
     try { const { business } = await api.businessProfile(session.token, id);
-      const next = { phone: business.phone ?? '', address: business.address ?? '', showSymbol: business.show_currency_symbol ?? true };
-      setPhone(next.phone); setAddress(next.address); setShowSymbol(next.showSymbol); setSaved(next);
+      const next = { name: business.name, phone: business.phone ?? '', address: business.address ?? '', showSymbol: business.show_currency_symbol ?? true };
+      setName(next.name); setPhone(next.phone); setAddress(next.address); setShowSymbol(next.showSymbol); setSaved(next);
       setLogoUrl(resolveAssetUrl(business.logo_url)); setMessage('');
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not load business settings.'); }
   }, [session, id]);
@@ -72,8 +76,9 @@ export default function BusinessSettings() {
     setBusy(true);
     setMessage('');
     try {
-      await api.updateBusinessProfile(session.token, id, { phone, address, show_currency_symbol: showSymbol });
-      setSaved({ phone, address, showSymbol });
+      await api.updateBusinessProfile(session.token, id, { name: name.trim(), phone, address, show_currency_symbol: showSymbol });
+      setName(name.trim());
+      setSaved({ name: name.trim(), phone, address, showSymbol });
       await refreshBusinesses();
       setMessage('Business settings saved.');
     } catch (error) {
@@ -83,8 +88,9 @@ export default function BusinessSettings() {
     }
   }
 
-  if (!session?.account) return null;
-  return <SafeAreaView style={styles.safe}><RefreshableScrollView onRefresh={() => { if (phone !== saved.phone || address !== saved.address || showSymbol !== saved.showSymbol) { setMessage('Save or discard your changes before refreshing.'); return; } return load(); }} style={{ flex: 1 }} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.screen}>
+  if (!session) return null;
+  if (!business) return <SafeAreaView style={styles.safe}><Text style={styles.title}>Shop not found</Text></SafeAreaView>;
+  return <SafeAreaView style={styles.safe}><RefreshableScrollView onRefresh={() => { if (name !== saved.name || phone !== saved.phone || address !== saved.address || showSymbol !== saved.showSymbol) { setMessage('Save or discard your changes before refreshing.'); return; } return load(); }} style={{ flex: 1 }} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.screen}>
     <MediaPicker visible={libraryOpen} onClose={() => setLibraryOpen(false)} onSelect={(item) => {
       if (!id) return;
       setBusy(true);
@@ -94,8 +100,10 @@ export default function BusinessSettings() {
         .finally(() => setBusy(false));
     }} />
     <Pressable onPress={() => { blurWebFocus(); router.back(); }}><Text style={styles.back}>‹ Back</Text></Pressable>
-    <Text style={styles.title}>Business settings</Text>
+    <Text style={styles.title}>{business.name}</Text>
     <Text style={styles.muted}>These details appear on sales invoices and receipts. Currency display applies to everyone in this business.</Text>
+    <Text style={styles.label}>Shop name</Text>
+    <TextInput value={name} onChangeText={setName} editable={owner && !busy} maxLength={160} style={styles.input} />
     <View style={styles.logoCard}>
       {logoUrl ? <Image source={{ uri: logoUrl }} style={styles.logo} resizeMode="contain" /> : <View style={styles.logoPlaceholder}><Text style={styles.logoPlaceholderText}>No logo</Text></View>}
       <View style={styles.logoActions}>

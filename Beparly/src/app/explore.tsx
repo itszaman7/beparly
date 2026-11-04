@@ -121,6 +121,21 @@ export default function AccountScreen() {
             <Text color={green} fontSize={14} fontWeight="700">Switch business profile</Text>
           </Button>
 
+          <YStack gap={8}>
+            <Text color={ink} fontSize={20} fontWeight="700">Your shops</Text>
+            {session.businesses.map((business) => (
+              <Button key={business.id} height={52} justifyContent="space-between" backgroundColor="white" borderWidth={1} borderColor="#E2EAE4"
+                onPress={() => router.push({ pathname: '/business-settings', params: { businessId: String(business.id) } })}>
+                <Text color={ink} fontWeight="700">{business.name}</Text>
+                <Text color={green}>{business.role === 'owner' ? 'Manage' : 'View'}</Text>
+              </Button>
+            ))}
+            {session.businesses.some((business) => business.role === 'owner') && <Button height={48} backgroundColor="#E0F3EA"
+              onPress={() => router.push('/businesses/new')}>
+              <Text color={green} fontWeight="700">Create a new shop</Text>
+            </Button>}
+          </YStack>
+
           <ProfileCard role={account.role === 'owner' ? 'Business owner' : 'Employee'} />
 
           {account.role === 'owner' && (

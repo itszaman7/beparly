@@ -59,6 +59,7 @@ function Navigation() {
           <ResponsiveShell><Stack screenOptions={{ headerShown: false }} screenListeners={{ transitionStart: blurWebFocus, blur: blurWebFocus }}>
             <Stack.Screen name="(tabs)" />
             <Stack.Screen name="businesses/new" />
+            <Stack.Screen name="explore" />
             <Stack.Screen name="stock" />
             <Stack.Screen name="products" />
             <Stack.Screen name="money" />

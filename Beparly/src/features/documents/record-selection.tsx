@@ -54,7 +54,7 @@ export function SelectionToolbar({ type, rows, selected, selecting, limitReached
   const one = picked.length === 1 ? picked[0] : null;
   const recordName = (row: Row) => row.invoice_number || row.number || row.id;
 
-  function print(kind: 'invoice' | 'label' | 'summary') {
+  function print(kind: 'invoice' | 'label' | 'summary' | 'challan') {
     const invalid = picked.find(row => row.status !== 'completed');
     if (invalid) { setIssue(`${recordName(invalid)} is ${invalid.status}; only completed records can be printed.`); return; }
     if (!selected.length || selected.length > 25) { setIssue('Choose between 1 and 25 records.'); return; }
@@ -96,7 +96,7 @@ export function SelectionToolbar({ type, rows, selected, selecting, limitReached
       <View style={styles.backdrop}><View style={styles.sheet}>
         <Text style={styles.title}>{selected.length} selected · Actions</Text>
         {one && type === 'sale' && <Action icon={FileText} label="View sale" onPress={() => go(`/sales/${one.id}/details`)} />}
-        {type === 'sale' ? <><Action icon={Printer} label="Print invoices" onPress={() => print('invoice')} /><Action icon={Printer} label="Print labels" onPress={() => print('label')} /></>
+        {type === 'sale' ? <><Action icon={Printer} label="Print invoices" onPress={() => print('invoice')} /><Action icon={Printer} label="Print Delivery Challans" onPress={() => print('challan')} /><Action icon={Printer} label="Print labels" onPress={() => print('label')} /></>
           : <Action icon={Printer} label="Print internal purchase summaries" onPress={() => print('summary')} />}
         <Action icon={StickyNote} label="Add note" onPress={() => { setIssue(''); setActionsOpen(false); setNoteOpen(true); }} />
         {one && type === 'sale' && one.status === 'completed' && <Action icon={RotateCcw} label="Return / Refund" onPress={() => go(`/sales/${one.id}/return`)} />}

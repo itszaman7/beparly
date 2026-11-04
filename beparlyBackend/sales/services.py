@@ -15,7 +15,7 @@ from stockkeeper.models import CostLayer, StockBalance, StockMovement
 from stockkeeper.services import (StockError, business_today, consume, normalize_quantity,
                                   resolve_variant, validate_batch, validate_location)
 
-from .models import Sale, SaleLine, SalePayment, SaleReturn, SaleReturnLine, SaleSequence
+from .models import ChallanSequence, Sale, SaleLine, SalePayment, SaleReturn, SaleReturnLine, SaleSequence
 from .image_snapshots import snapshot_url, snapshot_value
 
 
@@ -156,10 +156,14 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
         sequence, _ = SaleSequence.objects.select_for_update().get_or_create(business=business)
         sequence.value += 1
         sequence.save(update_fields=['value'])
+        challan_sequence, _ = ChallanSequence.objects.select_for_update().get_or_create(business=business)
+        challan_sequence.value += 1
+        challan_sequence.save(update_fields=['value'])
         invoice_date = parse_date(str(data.get('invoice_date'))) if data.get('invoice_date') else business_today(business)
         if data.get('invoice_date') and not invoice_date:
             raise SaleError('Invoice date must be a valid date.')
-        sale = Sale.objects.create(business=business, invoice_number=f'S-{sequence.value:03d}', customer=contact,
+        sale = Sale.objects.create(business=business, invoice_number=f'S-{sequence.value:03d}',
+            challan_number=f'DC-{challan_sequence.value:03d}', initial_advance=paid, customer=contact,
             quotation=quotation, customer_name_snapshot=(quotation.customer_name if quotation and quotation.customer_id == (None if guest_sale else contact.pk) else contact.name) or 'Walk-in Customer',
             customer_phone_snapshot=quotation.customer_phone if quotation and quotation.customer_id == (None if guest_sale else contact.pk) else contact.phone,
             customer_address_snapshot={'address': quotation.customer_address} if quotation and quotation.customer_id == (None if guest_sale else contact.pk) else {'address': contact.address, 'district': contact.district, 'area': contact.area},
@@ -326,6 +330,7 @@ def serialize_sale(sale, include_lines=False):
         sum((payment.amount for payment in row.refund_payments.all()), Decimal('0')))
         for row in returns), Decimal('0'))
     result = {'id': str(sale.pk), 'invoice_number': sale.invoice_number,
+        'challan_number': sale.challan_number, 'initial_advance': str(sale.initial_advance),
         'quotation_id': str(sale.quotation_id) if sale.quotation_id else None,
         'customer_id': str(sale.customer_id) if sale.customer_id else None,
         'customer_name': sale.customer_name_snapshot or (sale.customer.name if sale.customer_id else 'Walk-in Customer'),

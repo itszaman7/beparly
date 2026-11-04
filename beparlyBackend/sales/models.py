@@ -9,6 +9,8 @@ class Sale(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     business = models.ForeignKey('accounts.Business', on_delete=models.PROTECT, related_name='sales')
     invoice_number = models.CharField(max_length=40)
+    challan_number = models.CharField(max_length=40, blank=True)
+    initial_advance = models.DecimalField(max_digits=18, decimal_places=2, default=0)
     customer = models.ForeignKey('accounting.Contact', null=True, blank=True, on_delete=models.PROTECT)
     customer_name_snapshot = models.CharField(max_length=160, blank=True)
     customer_phone_snapshot = models.CharField(max_length=20, blank=True)
@@ -43,6 +45,7 @@ class Sale(models.Model):
         constraints = [
             models.UniqueConstraint(fields=['business', 'command_id'], name='unique_sale_command'),
             models.UniqueConstraint(fields=['business', 'invoice_number'], name='unique_sale_invoice'),
+            models.UniqueConstraint(fields=['business', 'challan_number'], condition=~Q(challan_number=''), name='unique_sale_challan'),
             models.UniqueConstraint(fields=['business', 'cancellation_command_id'], condition=Q(cancellation_command_id__isnull=False), name='unique_sale_cancellation_command'),
             models.CheckConstraint(condition=Q(subtotal__gte=0) & Q(discount__gte=0) & Q(delivery_fee__gte=0) & Q(total__gte=0) & Q(paid__gte=0), name='sale_amounts_nonnegative'),
         ]
@@ -193,6 +196,11 @@ class SaleReturnDisposition(AppendOnlySaleEvent):
 
 
 class SaleSequence(models.Model):
+    business = models.OneToOneField('accounts.Business', primary_key=True, on_delete=models.PROTECT)
+    value = models.PositiveBigIntegerField(default=0)
+
+
+class ChallanSequence(models.Model):
     business = models.OneToOneField('accounts.Business', primary_key=True, on_delete=models.PROTECT)
     value = models.PositiveBigIntegerField(default=0)
 

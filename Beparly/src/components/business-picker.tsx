@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { router } from 'expo-router';
 import { Modal, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -32,6 +33,17 @@ export function BusinessPicker({ visible, onClose }: { visible: boolean; onClose
   const statByBusiness = new Map(currentStats?.map((item) => [item.business_id, item]));
   const products = currentStats?.reduce((total, item) => total + item.products, 0);
   const locations = currentStats?.reduce((total, item) => total + item.locations, 0);
+  const currentBusinessId = session.account?.business.id;
+
+  function openBusiness(businessId: number) {
+    onClose();
+    if (businessId === currentBusinessId) {
+      router.navigate({ pathname: '/business-settings', params: { businessId: String(businessId) } });
+    } else {
+      selectBusiness(businessId);
+    }
+  }
+
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={[styles.modal, wide && styles.centeredModal]}>
@@ -57,14 +69,14 @@ export function BusinessPicker({ visible, onClose }: { visible: boolean; onClose
             {session.businesses.map((business) => (
               <PressScale
                 key={business.id}
-                onPress={() => { selectBusiness(business.id); onClose(); }}
+                onPress={() => openBusiness(business.id)}
                 accessibilityRole="button"
-                accessibilityLabel={`Switch to ${business.name}`}>
-                <View style={[styles.businessRow, session.account?.business.id === business.id && styles.selectedRow]}>
+                accessibilityLabel={business.id === currentBusinessId ? `Open ${business.name} settings` : `Switch to ${business.name}`}>
+                <View style={[styles.businessRow, business.id === currentBusinessId && styles.selectedRow]}>
                   <View style={styles.businessAvatar}><Text style={styles.businessInitial}>{business.name.charAt(0).toUpperCase()}</Text></View>
                   <View style={styles.businessCopy}>
                     <Text style={styles.businessName} numberOfLines={1}>{business.name}</Text>
-                    <Text style={styles.businessRole}>{business.role === 'owner' ? 'Owner' : 'Employee'}{session.account?.business.id === business.id ? ' · Current' : ''}</Text>
+                    <Text style={styles.businessRole}>{business.role === 'owner' ? 'Owner' : 'Employee'}{business.id === currentBusinessId ? ' · Current' : ''}</Text>
                     {statByBusiness.has(business.id) && <Text style={styles.businessStats}>
                       {statByBusiness.get(business.id)?.products} products · {statByBusiness.get(business.id)?.locations} locations
                     </Text>}
@@ -73,6 +85,14 @@ export function BusinessPicker({ visible, onClose }: { visible: boolean; onClose
                 </View>
               </PressScale>
             ))}
+            {session.businesses.some((business) => business.role === 'owner') && <PressScale
+              onPress={() => { onClose(); router.push('/businesses/new'); }}
+              accessibilityRole="button" accessibilityLabel="Create a new shop">
+              <View style={styles.addRow}>
+                <View style={styles.addAvatar}><AppSymbol name="plus" color={palette.primaryDeep} size={20} /></View>
+                <Text style={styles.businessName}>Create a new shop</Text>
+              </View>
+            </PressScale>}
           </ScrollView>
         </SafeAreaView>
       </View>

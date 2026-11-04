@@ -10,6 +10,7 @@ from django.contrib.auth import authenticate
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
+from django.db import transaction
 from django.db.models import Count
 from django.http import JsonResponse
 from django.utils import timezone
@@ -183,11 +184,33 @@ def account_avatar(request):
 
 @csrf_exempt
 def businesses(request):
-    if request.method != 'GET':
-        return error('registration_disabled', 'Businesses are created by an administrator.', 405)
+    if request.method not in ('GET', 'POST'):
+        return error('method_not_allowed', 'Use GET or POST.', 405)
     session = current_session(request)
     if not session:
         return error('unauthorized', 'Please sign in.', 401)
+    if request.method == 'POST':
+        if not BusinessMember.objects.filter(user=session.user, role=BusinessMember.OWNER).exists():
+            return error('forbidden', 'Only an existing business owner can create another shop.', 403)
+        try:
+            data = body(request)
+            if set(data) - {'name', 'phone', 'address'}:
+                raise ValueError('Send only shop name, phone and address.')
+            name = required_text(data, 'name', 'Shop name', 160)
+            address = required_text(data, 'address', 'Shop address', 255)
+            phone = data.get('phone', '')
+            if not isinstance(phone, str) or len(phone.strip()) > 20:
+                raise ValueError('Shop phone must be up to 20 characters.')
+        except ValueError as exc:
+            return error('invalid_input', str(exc))
+        from accounting.services import setup_business
+
+        with transaction.atomic():
+            business = Business.objects.create(name=name, phone=phone.strip(), address=address)
+            BusinessMember.objects.create(user=session.user, business=business, role=BusinessMember.OWNER)
+            setup_business(business)
+        return JsonResponse({'business': next(item for item in account_data(session.user)['businesses']
+                                             if item['id'] == business.id)}, status=201)
     return JsonResponse(account_data(session.user))
 
 
@@ -255,6 +278,8 @@ def business_profile(request, business_id):
         try:
             data = body(request)
             from .label_settings import validate_label_settings
+            if 'name' in data:
+                member.business.name = required_text(data, 'name', 'Shop name', 160)
             for key, limit in (('phone', 20), ('address', 255), ('invoice_footer_text', 500)):
                 if key in data and (not isinstance(data[key], str) or len(data[key].strip()) > limit):
                     raise ValueError(f'{key.title()} is too long.')
@@ -274,7 +299,7 @@ def business_profile(request, business_id):
             member.business.address = str(data.get('address', member.business.address)).strip()
             member.business.show_currency_symbol = data.get('show_currency_symbol', member.business.show_currency_symbol)
             member.business.invoice_footer_text = str(data.get('invoice_footer_text', member.business.invoice_footer_text)).strip()
-            member.business.save(update_fields=['phone', 'address', 'show_currency_symbol', 'invoice_footer_text', 'label_print_settings', 'invoice_paper', 'receipt_paper'])
+            member.business.save(update_fields=['name', 'phone', 'address', 'show_currency_symbol', 'invoice_footer_text', 'label_print_settings', 'invoice_paper', 'receipt_paper'])
         except ValueError as exc:
             return error('invalid_input', str(exc))
     business = member.business

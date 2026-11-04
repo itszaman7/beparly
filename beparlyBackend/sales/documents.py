@@ -55,6 +55,9 @@ def _address(value):
 
 
 def render_sale_document(sale, kind, paper=None):
+    if kind == 'challan':
+        from .challan_documents import render_delivery_challan
+        return render_delivery_challan(sale, paper)
     if kind == 'label':
         from .thermal_label import render_thermal_label
         return render_thermal_label(sale)

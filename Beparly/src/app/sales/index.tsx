@@ -84,7 +84,7 @@ export default function SalesHome() {
     dismissInput(); setSalePickerOpen(false);
     router.push(`/sales/checkout?mode=${tier === 'retail' ? 'quick' : 'manual'}` as Href);
   };
-  const openDocument = (sale: SaleRecord, kind: 'invoice' | 'receipt' | 'label') => {
+  const openDocument = (sale: SaleRecord, kind: 'invoice' | 'receipt' | 'label' | 'challan') => {
     setActionSale(null);
     router.push(`/sales/${sale.id}/document?kind=${kind}` as Href);
   };
@@ -147,6 +147,7 @@ export default function SalesHome() {
         <SaleAction icon={Eye} label="View details" onPress={() => openSale(actionSale)} />
         {actionSale.status === 'completed' && <>
           <SaleAction icon={Printer} label="Print invoice" onPress={() => openDocument(actionSale, 'invoice')} />
+          <SaleAction icon={FileText} label="Print Delivery Challan" onPress={() => openDocument(actionSale, 'challan')} />
           <SaleAction icon={FileText} label="Print receipt" onPress={() => openDocument(actionSale, 'receipt')} />
           <SaleAction icon={Share2} label="Share invoice" onPress={() => openDocument(actionSale, 'invoice')} hint="Opens invoice preview with Share" />
           <SaleAction icon={Barcode} label="Print label" onPress={() => openDocument(actionSale, 'label')} />

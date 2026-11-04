@@ -13,7 +13,7 @@ import { api } from '@/services/api';
 export default function SaleDocument() {
   const { session } = useAuth();
   const { id, kind, batch, entity } = useLocalSearchParams<{ id: string; kind?: string; batch?: string; entity?: string }>();
-  const format = kind === 'summary' ? 'summary' : kind === 'receipt' ? 'receipt' : kind === 'label' ? 'label' : 'invoice';
+  const format = kind === 'summary' ? 'summary' : kind === 'receipt' ? 'receipt' : kind === 'label' ? 'label' : kind === 'challan' ? 'challan' : 'invoice';
   const batchIds = useMemo(() => batch?.split(',').filter(Boolean) ?? [], [batch]);
   const batchType = entity === 'purchase' ? 'purchase' : 'sale';
   const businessId = session?.account?.business.id;
@@ -40,8 +40,8 @@ export default function SaleDocument() {
     let cancelled = false;
     let objectUrl = '';
     webBlob.current = null;
-    const url = batchIds.length ? api.batchDocumentUrl(businessId, batchType, format === 'summary' ? 'summary' : format === 'label' ? 'label' : 'invoice', batchIds)
-      : api.documentUrl(businessId, id, format === 'summary' ? 'invoice' : format, format === 'receipt' || format === 'invoice' ? paper : undefined);
+    const url = batchIds.length ? api.batchDocumentUrl(businessId, batchType, format === 'summary' ? 'summary' : format === 'label' ? 'label' : format === 'challan' ? 'challan' : 'invoice', batchIds)
+      : api.documentUrl(businessId, id, format === 'summary' ? 'invoice' : format, format === 'receipt' || format === 'invoice' || format === 'challan' ? paper : undefined);
     if (Platform.OS === 'web') {
       void fetch(url, { headers: { Authorization: `Bearer ${session.token}` } })
         .then(async (response) => {
@@ -93,7 +93,7 @@ export default function SaleDocument() {
         if (!blob) throw new Error('PDF is still loading.');
         const file = new globalThis.File([blob], `${format}-${id}.pdf`, { type: 'application/pdf' });
         if (navigator.canShare?.({ files: [file] }) && navigator.share) {
-          await navigator.share({ files: [file], title: `${format === 'invoice' ? 'Sales invoice' : format === 'receipt' ? 'POS receipt' : 'Sales label'} PDF` });
+          await navigator.share({ files: [file], title: `${format === 'invoice' ? 'Sales invoice' : format === 'challan' ? 'Delivery Challan' : format === 'receipt' ? 'POS receipt' : 'Sales label'} PDF` });
         } else {
           downloadWeb();
         }
@@ -129,10 +129,10 @@ export default function SaleDocument() {
   return <SafeAreaView style={styles.safe}><View style={styles.screen}>
     <View style={styles.header}>
       <Pressable onPress={() => router.back()}><Text style={styles.back}>‹</Text></Pressable>
-      <View><Text style={styles.eyebrow}>{format === 'summary' ? 'INTERNAL PURCHASE SUMMARY' : format === 'invoice' ? 'SALES INVOICE' : format === 'receipt' ? 'POS RECEIPT' : 'SALES LABEL'}</Text><Text style={styles.title}>{batchIds.length ? `${batchIds.length} printable documents` : 'Printable document'}</Text></View>
+      <View><Text style={styles.eyebrow}>{format === 'summary' ? 'INTERNAL PURCHASE SUMMARY' : format === 'invoice' ? 'SALES INVOICE' : format === 'challan' ? 'DELIVERY CHALLAN' : format === 'receipt' ? 'POS RECEIPT' : 'SALES LABEL'}</Text><Text style={styles.title}>{batchIds.length ? `${batchIds.length} printable documents` : 'Printable document'}</Text></View>
     </View>
-    {!batchIds.length && (format === 'invoice' || format === 'receipt') ? <View style={styles.actions}>
-      {(format === 'invoice' ? ['A4', 'A5'] : ['58mm', '80mm']).map(value => <Pressable key={value} accessibilityRole="button"
+    {!batchIds.length && (format === 'invoice' || format === 'receipt' || format === 'challan') ? <View style={styles.actions}>
+      {(format === 'receipt' ? ['58mm', '80mm'] : ['A4', 'A5']).map(value => <Pressable key={value} accessibilityRole="button"
         accessibilityState={{ selected: paper === value }} onPress={() => setPaper(value as typeof paper)}
         style={[styles.secondary, paper === value && { backgroundColor: '#AEE6D9' }]}><Text style={styles.secondaryText}>{value}</Text></Pressable>)}
     </View> : null}
