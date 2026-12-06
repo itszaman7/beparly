@@ -35,7 +35,7 @@ export function ResponsiveShell({ children }: { children: ReactNode }) {
     ...(owner ? [{ title: 'Finance', links: [item('Finance', '/finance', 'money', '/finance'), item('Money', '/money', 'receive', '/money'),
       item('Dues', '/dues', 'dues', '/dues'), item('Reports', '/reports', 'reports', '/reports')] }] : []),
     { title: 'Account', links: [item('Settings', '/more', 'edit', '/more', '/business-settings', '/print-settings', '/media'),
-      item('Account & team', '/explore', 'account', '/explore')] },
+      item('Account', '/explore', 'account', '/explore', '/team', '/role-permissions')] },
   ];
   const active = groups.flatMap((group) => group.links).find((link) =>
     link.match.some((route) => route === '/' ? pathname === '/' : pathname === route || pathname.startsWith(`${route}/`)));

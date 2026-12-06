@@ -17,7 +17,7 @@ export default function More() {
     ['Media library', '/media', 'products'] as const,
     ['Print settings', '/print-settings', 'reports'] as const,
     ...(session?.account?.role === 'owner' ? [['Income categories', '/money/income-categories', 'category'] as const] : []),
-    ['Account & team', '/explore', 'account'] as const,
+    ['Account', '/explore', 'account'] as const,
   ];
 
   return <SafeAreaView style={{ flex: 1, backgroundColor: '#F6F8F7' }}><RefreshableScrollView onRefresh={refreshBusinesses} contentContainerStyle={{ alignItems: 'center', padding: 20 }}>

@@ -59,7 +59,7 @@ export function ProfileMenu({ visible, onClose, onSwitchBusiness }: ProfileMenuP
                 {session.account && <Text style={styles.business} numberOfLines={1}>{session.account.business.name} · {session.account.role}</Text>}
               </View>
             </View>
-            <MenuItem label="Account & team" icon="account" onPress={() => open('/explore')} />
+            <MenuItem label="Account" icon="account" onPress={() => open('/explore')} />
             {onSwitchBusiness && <MenuItem label="Switch business" icon="down" onPress={() => {
               onClose();
               onSwitchBusiness();

@@ -60,6 +60,8 @@ function Navigation() {
             <Stack.Screen name="(tabs)" />
             <Stack.Screen name="businesses/new" />
             <Stack.Screen name="explore" />
+            <Stack.Screen name="team" />
+            <Stack.Screen name="role-permissions" />
             <Stack.Screen name="stock" />
             <Stack.Screen name="products" />
             <Stack.Screen name="money" />
