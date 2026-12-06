@@ -1,6 +1,7 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { File, Paths } from 'expo-file-system';
 import * as Print from 'expo-print';
+import { shareLocalFile } from '@/features/documents/share-local-file';
 import { createElement, useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -11,6 +12,9 @@ import { api, type Product, type ProductUnit, type Variant } from '@/services/ap
 export default function ProductBarcodeLabel() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { session } = useAuth();
+  const controlled = session?.account?.role === 'employee' && session.account.uses_legacy_access === false;
+  const canPrint = !controlled || !!session?.account?.permissions?.includes('catalog.print');
+  const canShare = !controlled || !!session?.account?.permissions?.includes('catalog.share');
   const businessId = session?.account?.business.id;
   const [product, setProduct] = useState<Product | null>(null);
   const [variants, setVariants] = useState<Variant[]>([]);
@@ -71,12 +75,13 @@ export default function ProductBarcodeLabel() {
 
   async function preview() {
     if (!session || !businessId || !id || !product) return;
+    if (!canPrint && !canShare) { setError('Your role cannot print or share product labels.'); return; }
     const quantity = Number(count);
     if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100) { setError('Print 1 to 100 labels.'); return; }
     if (!code) { setError('Add a barcode to this variant or package first.'); return; }
     setBusy(true); setError(''); setSource('');
     const url = api.productBarcodeLabelUrl(businessId, id, { variantId: variantId || undefined,
-      unitId: unitId || undefined, paper, count: quantity });
+      unitId: unitId || undefined, paper, count: quantity, output: canPrint ? 'print' : 'share' });
     try {
       if (Platform.OS === 'web') {
         const response = await fetch(url, { headers: { Authorization: `Bearer ${session.token}` } });
@@ -92,12 +97,28 @@ export default function ProductBarcodeLabel() {
   }
 
   async function print() {
-    if (!source) return;
+    if (!source || !canPrint) return;
     try {
       if (Platform.OS === 'web') {
         if (!window.open(source, '_blank')) throw new Error('Allow pop-ups to open the label PDF.');
       } else await Print.printAsync({ uri: source });
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not print labels.'); }
+  }
+
+  async function share() {
+    if (!source || !canShare) return;
+    try {
+      if (Platform.OS === 'web') {
+        const link = document.createElement('a');
+        link.href = source;
+        link.download = 'product-labels.pdf';
+        link.click();
+      } else {
+        await shareLocalFile(source, { mimeType: 'application/pdf', dialogTitle: 'Share product labels' });
+      }
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : 'Could not share product labels.');
+    }
   }
 
   if (!session?.account) return null;
@@ -122,7 +143,8 @@ export default function ProductBarcodeLabel() {
     <Pressable disabled={busy || !code} onPress={() => void preview()} style={styles.button}><Text style={styles.buttonText}>{busy ? 'Generating…' : 'Preview labels'}</Text></Pressable>
     {busy ? <ActivityIndicator /> : null}
     {source ? Platform.OS === 'web' ? <View style={styles.preview}>{createElement('iframe', { title: 'Product barcode label preview', src: source, style: { width: '100%', height: '100%', border: 0 } })}</View> : <Text>PDF ready. Print at actual size.</Text> : null}
-    {source ? <Pressable accessibilityRole="button" onPress={() => void print()} style={styles.button}><Text style={styles.buttonText}>{Platform.OS === 'web' ? 'Open PDF to print' : 'Print labels'}</Text></Pressable> : null}
+    {source && canPrint ? <Pressable accessibilityRole="button" onPress={() => void print()} style={styles.button}><Text style={styles.buttonText}>{Platform.OS === 'web' ? 'Open PDF to print' : 'Print labels'}</Text></Pressable> : null}
+    {source && canShare ? <Pressable accessibilityRole="button" onPress={() => void share()} style={styles.button}><Text style={styles.buttonText}>Share labels</Text></Pressable> : null}
     {source && Platform.OS === 'web' ? <Text>In the PDF tab, choose Print and set scaling to Actual size.</Text> : null}
     {error ? <Text style={styles.error}>{error}</Text> : null}
   </ScrollView></SafeAreaView>;

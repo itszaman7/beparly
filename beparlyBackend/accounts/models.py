@@ -68,6 +68,21 @@ class Business(models.Model):
         return self.name
 
 
+class TeamRole(models.Model):
+    business = models.ForeignKey(Business, on_delete=models.PROTECT, related_name='team_roles')
+    name = models.CharField(max_length=100)
+    permissions = models.JSONField(default=list)
+    sales_scope = models.CharField(max_length=4, choices=[('own', 'Own sales'), ('all', 'All sales')], default='own')
+    revision = models.PositiveIntegerField(default=1)
+    preserves_legacy_access = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['business', 'name'], name='unique_team_role_name')]
+
+    def __str__(self):
+        return self.name
+
+
 class BusinessMember(models.Model):
     OWNER = 'owner'
     EMPLOYEE = 'employee'
@@ -79,10 +94,32 @@ class BusinessMember(models.Model):
     can_manage_locations = models.BooleanField(default=True)
     can_post_stock = models.BooleanField(default=True)
     can_manage_purchases = models.BooleanField(default=False)
+    team_role = models.ForeignKey(TeamRole, on_delete=models.PROTECT, null=True, blank=True, related_name='members')
+    is_active = models.BooleanField(default=True)
+
+    def clean(self):
+        super().clean()
+        if self.team_role_id and self.team_role.business_id != self.business_id:
+            raise ValidationError({'team_role': 'Choose a role belonging to this business.'})
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['business', 'user'], name='unique_business_member')]
+
+
+class TeamVerification(models.Model):
+    INVITE = 'invite'
+    PHONE = 'phone'
+    purpose = models.CharField(max_length=8, choices=[(INVITE, 'Invitation'), (PHONE, 'Phone change')])
+    business = models.ForeignKey(Business, on_delete=models.PROTECT)
+    requested_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='+')
+    target_user = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    team_role = models.ForeignKey(TeamRole, on_delete=models.PROTECT, null=True, blank=True)
+    role_revision = models.PositiveIntegerField(null=True, blank=True)
+    phone = models.CharField(max_length=11)
+    token_hash = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True)
 
 
 class AuthSession(models.Model):

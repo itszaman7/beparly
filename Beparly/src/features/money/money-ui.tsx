@@ -64,11 +64,14 @@ function ErrorText({ message }: { message: string }) {
 
 function useBusiness() {
   const { session } = useAuth();
-  return { token: session?.token, businessId: session?.account?.business.id, owner: session?.account?.role === 'owner' };
+  return { token: session?.token, businessId: session?.account?.business.id,
+    owner: session?.account?.role === 'owner', permissions: session?.account?.permissions };
 }
 
 export function MoneyHome() {
-  const { token, businessId, owner } = useBusiness();
+  const { token, businessId, owner, permissions } = useBusiness();
+  const canViewBalances = owner || !!permissions?.includes('money.balances');
+  const canViewHistory = owner || !!permissions?.includes('money.history');
   const [accounts, setAccounts] = useState<MoneyAccount[]>([]);
   const [ledgerAccounts, setLedgerAccounts] = useState<{ id: string; code?: string; name: string; type: string; system_managed?: boolean; balance: string }[]>([]);
   const [transactions, setTransactions] = useState<MoneyTransaction[]>([]);
@@ -79,14 +82,19 @@ export function MoneyHome() {
   const [reverseCommand, setReverseCommand] = useState(id()); const [reversing, setReversing] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<'all' | 'in' | 'out' | 'transfer' | 'expense'>('all');
   const refresh = useCallback(async () => {
-    if (!token || !businessId || !owner) { setLoading(false); return; }
+    setAccounts([]); setLedgerAccounts([]); setTransactions([]); setAvailable('0');
+    if (!token || !businessId || (!canViewBalances && !canViewHistory)) { setLoading(false); return; }
     setLoading(true); setError('');
     try {
-      const [money, history] = await Promise.all([api.moneyAccounts(token, businessId), api.moneyTransactions(token, businessId)]);
-      setAccounts(money.accounts); setLedgerAccounts(money.ledger_accounts); setAvailable(money.available_money); setTransactions(history.transactions);
+      const [money, history] = await Promise.all([
+        canViewBalances ? api.moneyAccounts(token, businessId) : null,
+        canViewHistory ? api.moneyTransactions(token, businessId) : null,
+      ]);
+      if (money) { setAccounts(money.accounts); setLedgerAccounts(money.ledger_accounts); setAvailable(money.available_money); }
+      if (history) setTransactions(history.transactions);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load money.'); }
     finally { setLoading(false); }
-  }, [token, businessId, owner]);
+  }, [token, businessId, canViewBalances, canViewHistory]);
   useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
   async function submitReversal() {
     if (!token || !businessId || !reverseId || !reverseReason.trim()) { setError('Enter a correction reason.'); return; }
@@ -107,7 +115,27 @@ export function MoneyHome() {
   const visibleAccounts = accounts.slice(0, 5);
   const visibleLedgerAccounts = ledgerAccounts.filter((account) => !account.system_managed && !accounts.some((money) => money.name === account.name) || account.code === 'SALES').slice(0, Math.max(0, 5 - visibleAccounts.length));
   return <Page title="Money" onRefresh={refresh}>
-    {!owner ? <Card><Text color={muted}>Only the business owner can manage money right now.</Text></Card> : loading ? <ActivityIndicator color={green} /> : <>
+    {!owner ? loading ? <ActivityIndicator color={green} /> : <>
+      <ErrorText message={error} />
+      <XStack flexWrap="wrap" gap={8}>
+        {([['in', 'Money in'], ['out', 'Money out'], ['expense', 'Record expense'], ['transfer', 'Transfer funds']] as const)
+          .filter(([flow]) => permissions?.includes(`money.${flow}`))
+          .map(([flow, label]) => <Button key={flow} onPress={() => router.push({ pathname: '/money/new', params: { flow } })}>{label}</Button>)}
+        {permissions?.includes('money.manage_accounts') && <Button onPress={() => router.push('/money/accounts')}>Add money account</Button>}
+        {permissions?.includes('money.manage_categories') && <Button onPress={() => router.push('/money/income-categories')}>Income categories</Button>}
+      </XStack>
+      {canViewBalances && !error && <Card>
+        <Text color={ink} fontWeight="700">Available money · {bdt(available)}</Text>
+        {accounts.map(account => permissions?.includes('money.ledger')
+          ? <Button key={account.id} onPress={() => router.push(`/money/account/${account.id}` as Href)}>{account.name} · {bdt(account.balance)}</Button>
+          : <Text key={account.id}>{account.name} · {bdt(account.balance)}</Text>)}
+      </Card>}
+      {canViewHistory && !error && <Card>
+        <Text color={ink} fontWeight="700">Recent transactions</Text>
+        {transactions.length === 0 && <Text color={muted}>No transactions yet.</Text>}
+        {transactions.map(item => <Text key={item.id}>{item.kind.replaceAll('_', ' ')} · {bdt(item.amount)}</Text>)}
+      </Card>}
+    </> : loading ? <ActivityIndicator color={green} /> : <>
       <ErrorText message={error} />
       <Card><Text color={muted} fontSize={13}>Available money · Across your money accounts</Text><Text color={Number(available) < 0 ? '#A62925' : ink} fontSize={32} fontWeight="700">{bdt(available)}</Text>{Number(available) < 0 && <Text color="#A62925" fontSize={12}>Below zero</Text>}</Card>
       <XStack flexWrap="wrap" gap={9}>
@@ -220,7 +248,9 @@ const reasons = {
 export function MoneyForm() {
   const { flow = 'in', reason } = useLocalSearchParams<{ flow: string; reason?: string }>();
   const mode = flow in reasons ? flow as keyof typeof reasons : 'in';
-  const { token, businessId } = useBusiness();
+  const { token, businessId, owner, permissions } = useBusiness();
+  const canPost = owner || !!permissions?.includes(`money.${mode}`);
+  const canViewContacts = owner || !!permissions?.some(grant => grant === 'contacts.customer_view' || grant === 'contacts.supplier_view');
   const [accounts, setAccounts] = useState<MoneyAccount[]>([]); const [contacts, setContacts] = useState<Contact[]>([]);
   const [categories, setCategories] = useState<{ id: number; name: string }[]>([]);
   const [incomeCategories, setIncomeCategories] = useState<{ id: number; name: string }[]>([]);
@@ -233,14 +263,19 @@ export function MoneyForm() {
   const [command, setCommand] = useState(id());
   const [reviewing, setReviewing] = useState(false);
   const refreshChoices = useCallback(async () => {
-    if (!token || !businessId) return;
-    try { const [money, parties, expenses, incomes] = await Promise.all([api.moneyAccounts(token, businessId), api.contacts(token, businessId), api.expenseCategories(token, businessId), api.incomeCategories(token, businessId)]);
+    if (!token || !businessId || !canPost) return;
+    try { const [money, parties, expenses, incomes] = await Promise.all([
+      api.moneyAccounts(token, businessId, owner ? undefined : mode),
+      canViewContacts ? api.contacts(token, businessId) : { contacts: [] },
+      owner || mode === 'expense' ? api.expenseCategories(token, businessId, !owner) : { categories: [] },
+      owner || mode === 'in' ? api.incomeCategories(token, businessId, !owner) : { categories: [] },
+    ]);
       setAccounts(money.accounts.filter((item) => item.is_active)); setContacts(parties.contacts); setCategories(expenses.categories); setIncomeCategories(incomes.categories);
       setAccountId((current) => money.accounts.some((item) => item.is_active && item.id === current) ? current : money.accounts.find((item) => item.is_active)?.id || '');
       setCategoryId((current) => (reason === 'other_income' ? incomes.categories : expenses.categories).some((item) => item.id === current) ? current : (reason === 'other_income' ? incomes.categories[0]?.id : expenses.categories[0]?.id) ?? null);
       setError('');
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load form choices.'); }
-  }, [token, businessId, reason]);
+  }, [token, businessId, reason, mode, owner, canPost, canViewContacts]);
   useFocusEffect(useCallback(() => { void refreshChoices(); }, [refreshChoices]));
   function changed(update: () => void) { update(); setCommand(id()); setReviewing(false); }
   async function addCategory(type: 'expense' | 'income') {
@@ -253,7 +288,7 @@ export function MoneyForm() {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not create category.'); }
   }
   async function submit() {
-    if (!token || !businessId || busy) return;
+    if (!token || !businessId || busy || !canPost) return;
     if (kind === 'other_income' && (!accountId || !incomeCategories.some((item) => item.id === categoryId))) {
       setError('Choose where the money was received and an income account to credit.');
       return;

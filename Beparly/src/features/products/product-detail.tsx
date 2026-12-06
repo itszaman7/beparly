@@ -94,7 +94,7 @@ export function ProductDetailScreen() {
       setVariants(result.variants ?? []);
       setStock(result.stock);
       if (result.product.product_type === 'simple') for (const location of result.stock.locations) {
-        await cacheConfirmedStock(businessId, id, undefined, location.id, undefined, location.quantity);
+        await cacheConfirmedStock(session?.user.id ?? 0, businessId, id, undefined, location.id, undefined, location.quantity);
       }
       setError('');
       const [categoryResult, locationResult, unitResult, auditResult, batchResult] = await Promise.allSettled([
@@ -110,14 +110,14 @@ export function ProductDetailScreen() {
       if (batchResult.status === 'fulfilled') {
         setBatches(batchResult.value.batches);
         if (result.product.product_type === 'simple') for (const batch of batchResult.value.batches) if (batch.location_id !== null) {
-          await cacheConfirmedStock(businessId, id, undefined, batch.location_id, batch.id, batch.physical);
+          await cacheConfirmedStock(session?.user.id ?? 0, businessId, id, undefined, batch.location_id, batch.id, batch.physical);
         }
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not load product.');
       toast.error('Could not load product.');
     } finally { setLoading(false); }
-  }, [token, businessId, id]);
+  }, [token, businessId, id, session?.user.id]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   const categoryPath = (() => {

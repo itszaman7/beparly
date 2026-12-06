@@ -370,6 +370,32 @@ class ReturnWorkflowTests(TestCase):
             json.dumps(self.receipt_data(credit)), content_type='application/json',
             **auth).status_code, 404)
 
+    def test_delegated_refund_requires_access_to_original_sale(self):
+        from accounts.models import TeamRole
+
+        sale = self.sale()
+        credit = self.credit(sale)
+        staff = User.objects.create_user(phone='01712345670')
+        role = TeamRole.objects.create(business=self.business, name='Refund clerk',
+                                       permissions=['sales.view_own', 'sales.refund'])
+        BusinessMember.objects.create(user=staff, business=self.business, role=BusinessMember.EMPLOYEE,
+                                      team_role=role, can_post_stock=False)
+        path = f'/api/v1/businesses/{self.business.pk}/sales/{sale.pk}/returns/{credit.pk}/refunds/'
+        token = AuthSession.issue(staff)
+        data = {'amount': '1.00', 'account_id': str(self.cash.pk),
+                'refund_confirmed': True, 'confirmation_reference': 'EXEC-1'}
+
+        def refund():
+            return self.client.post(path, data, content_type='application/json',
+                                    HTTP_AUTHORIZATION=f'Bearer {token}', HTTP_X_COMMAND_ID=str(uuid.uuid4()))
+
+        self.assertEqual(refund().status_code, 404)
+        role.permissions = ['sales.view_all', 'sales.refund']
+        role.save(update_fields=['permissions'])
+        response = refund()
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertNotIn('profit', response.json()['sale'])
+
     def test_inspection_api_requires_owner_confirmation_and_business_scope(self):
         sale = self.sale()
         credit = self.credit(sale)

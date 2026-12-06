@@ -3,6 +3,8 @@ import uuid
 from django.http import JsonResponse
 from rest_framework.views import APIView
 
+from accounts.models import BusinessMember
+from accounts.team_policy import allows, uses_legacy_access
 from accounts.views import current_member, current_session, error
 
 from .models import AuditEvent
@@ -16,10 +18,15 @@ class AuditListView(APIView):
         session = current_session(request)
         if not session:
             return error('unauthorized', 'Please sign in.', 401)
-        if not current_member(session, business_id):
+        member = current_member(session, business_id)
+        if not member:
             return error('not_found', 'Business profile not found.', 404)
+        if not uses_legacy_access(member) and not allows(member, 'audit.view'):
+            return error('forbidden', 'Your role cannot view the audit history.', 403)
 
         events = AuditEvent.objects.filter(business_id=business_id)
+        if member.role != BusinessMember.OWNER:
+            events = events.exclude(entity_type__in=['team_role', 'business_member'])
         product_id = request.query_params.get('product_id')
         location_id = request.query_params.get('location_id')
         entity_type = request.query_params.get('entity_type')
@@ -34,7 +41,7 @@ class AuditListView(APIView):
             except ValueError:
                 return error('invalid_input', 'Choose a valid location.')
         if entity_type:
-            if entity_type not in {'product', 'category', 'package', 'batch', 'location', 'stock'}:
+            if entity_type not in {'product', 'category', 'package', 'batch', 'location', 'stock', 'team_role', 'business_member'}:
                 return error('invalid_input', 'Choose a valid audit type.')
             events = events.filter(entity_type=entity_type)
         try:

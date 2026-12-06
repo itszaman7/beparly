@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { useState } from 'react';
 import {
   ActivityIndicator,
@@ -108,6 +109,9 @@ export function AuthForm() {
                 onPress={submit}
                 disabled={busy}>
                 {busy ? <ActivityIndicator color="white" /> : <Text style={styles.submitText}>Login</Text>}
+              </Pressable>
+              <Pressable accessibilityRole="link" onPress={() => router.push('/register')}>
+                <Text style={styles.showText}>I have a team invitation code</Text>
               </Pressable>
             </View>
           </View>

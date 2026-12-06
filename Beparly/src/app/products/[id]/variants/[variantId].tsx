@@ -45,12 +45,12 @@ export default function VariantDetailScreen() {
       ]);
       setVariant(result.variant); setStock(result.stock); setProduct(parent.product); setCategories(categoryResult.categories);
       setBatches(batchResult.batches); setMovements(movementResult.movements); setUnits(unitResult.units); setError('');
-      for (const location of result.stock.locations) await cacheConfirmedStock(businessId, id, variantId, location.id, undefined, location.quantity);
+      for (const location of result.stock.locations) await cacheConfirmedStock(session?.user.id ?? 0, businessId, id, variantId, location.id, undefined, location.quantity);
       for (const batch of batchResult.batches) if (batch.location_id !== null)
-        await cacheConfirmedStock(businessId, id, variantId, batch.location_id, batch.id, batch.physical);
+        await cacheConfirmedStock(session?.user.id ?? 0, businessId, id, variantId, batch.location_id, batch.id, batch.physical);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load variant.'); }
     finally { setLoading(false); }
-  }, [token, businessId, id, variantId]);
+  }, [token, businessId, id, variantId, session?.user.id]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   const categoryPath = (() => {

@@ -305,9 +305,13 @@ def complete_draft(business, actor, command_id, draft_id, data):
         for row, batch_id in zip(payload['lines'], data['batch_ids']):
             row['batch_id'] = batch_id
     if data.get('prices'):
+        from accounts.team_policy import SALES_PRICE_OVERRIDE, allows
+
         member = BusinessMember.objects.get(business=business, user=actor)
-        if member.role != BusinessMember.OWNER or len(data['prices']) != len(payload['lines']):
-            raise QuotationError('Only the owner may revise quoted prices at checkout.')
+        if not allows(member, SALES_PRICE_OVERRIDE):
+            raise QuotationError('Your role cannot revise quoted prices at checkout.')
+        if not isinstance(data['prices'], list) or len(data['prices']) != len(payload['lines']):
+            raise QuotationError('Enter a price for each quoted line.')
         for row, price in zip(payload['lines'], data['prices']):
             row['unit_price'] = str(amount(price))
     payload['paid'] = data.get('paid', '0')

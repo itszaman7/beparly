@@ -15,7 +15,7 @@ import { palette, spacing, radius, appFontFamily } from '@/constants/design-syst
 import { TABLET_WIDTH } from '@/constants/responsive';
 import { useAuth } from '@/features/auth/auth-context';
 import { MediaPicker } from '@/features/media/media-picker';
-import { cancelProduct, cancelStock, correctStock, pendingProducts, pendingStock, queueProduct, stageProductImage, syncProducts, syncStock } from '@/features/products/product-outbox';
+import { cancelProduct, cancelStock, correctStock, legacyPendingCount, pendingProducts, pendingStock, queueProduct, stageProductImage, syncProducts, syncStock } from '@/features/products/product-outbox';
 import { formatBdt, validDecimal } from '@/features/products/product-rules';
 import { StockUnitPicker, TrackingPicker } from '@/features/products/product-options';
 import { ProductTypeToggle } from '@/features/products/product-type-toggle';
@@ -77,6 +77,15 @@ export function ProductListScreen() {
   const requestVersion = useRef(0);
   const [error, setError] = useState(''); const [pendingRows, setPendingRows] = useState<{ id: string; name: string; status: string; error: string | null }[]>([]);
   const [pendingStockRows, setPendingStockRows] = useState<{ id: string; status: string; error: string | null; kind: string }[]>([]);
+  const [legacyPending, setLegacyPending] = useState(0);
+  const isOwner = session?.account?.role === 'owner';
+
+  useEffect(() => {
+    if (!isOwner || !businessId) return;
+    let active = true;
+    void legacyPendingCount(businessId).then(count => { if (active) setLegacyPending(count); }).catch(() => {});
+    return () => { active = false; };
+  }, [isOwner, businessId]);
   const [correction, setCorrection] = useState<Record<string, string>>({});
   const categoryLabels = useMemo(() => {
     const byId = new Map(categories.map((item) => [item.id, item]));
@@ -101,11 +110,11 @@ export function ProductListScreen() {
     setError('');
     try {
       if (next === 1) {
-        await syncProducts(token, businessId).catch(() => 0);
-        await syncStock(token, businessId).catch(() => 0);
-        const queued = await pendingProducts(businessId);
+        await syncProducts(session?.user.id ?? 0, token, businessId).catch(() => 0);
+        await syncStock(session?.user.id ?? 0, token, businessId).catch(() => 0);
+        const queued = await pendingProducts(session?.user.id ?? 0, businessId);
         setPendingRows(queued.map((item) => ({ id: item.command_id, name: (JSON.parse(item.payload) as ProductInput).name, status: item.status, error: item.error })));
-        setPendingStockRows((await pendingStock(businessId)).map((item) => ({ id: item.command_id, status: item.status, error: item.error, kind: item.kind })));
+        setPendingStockRows((await pendingStock(session?.user.id ?? 0, businessId)).map((item) => ({ id: item.command_id, status: item.status, error: item.error, kind: item.kind })));
       }
       const result = await api.products(token, businessId, { search: query, page: next, category: category ?? undefined, stock, active, tracking, sort });
       if (version !== requestVersion.current) return;
@@ -113,15 +122,15 @@ export function ProductListScreen() {
       setItems((old) => next === 1 ? result.products : [...old, ...result.products]);
       setPage(result.next_page);
     } catch (cause) {
-      setPendingRows((await pendingProducts(businessId).catch(() => [])).map((item) => ({ id: item.command_id, name: (JSON.parse(item.payload) as ProductInput).name, status: item.status, error: item.error })));
-      setPendingStockRows((await pendingStock(businessId).catch(() => [])).map((item) => ({ id: item.command_id, status: item.status, error: item.error, kind: item.kind })));
+      setPendingRows((await pendingProducts(session?.user.id ?? 0, businessId).catch(() => [])).map((item) => ({ id: item.command_id, name: (JSON.parse(item.payload) as ProductInput).name, status: item.status, error: item.error })));
+      setPendingStockRows((await pendingStock(session?.user.id ?? 0, businessId).catch(() => [])).map((item) => ({ id: item.command_id, status: item.status, error: item.error, kind: item.kind })));
       if (version === requestVersion.current) {
         setError('Could not load products.');
         toast.error(cause instanceof Error ? cause.message : 'Could not load products.');
       }
     }
     finally { if (next > 1) loadingPage.current = false; if (version === requestVersion.current) { setLoading(false); setRefreshing(false); } }
-  }, [token, businessId, query, category, stock, active, tracking, sort]);
+  }, [token, businessId, query, category, stock, active, tracking, sort, session?.user.id]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
   useFocusEffect(useCallback(() => { void loadSummary(); }, [loadSummary]));
   const filterCount = Number(stock !== 'all') + Number(active !== 'all') + Number(tracking !== 'all');
@@ -146,17 +155,21 @@ export function ProductListScreen() {
       {categories.filter((item) => item.is_active).map((item) => <Pressable key={item.id} accessibilityRole="button" onPress={() => setCategory(item.id)} style={[styles.filter, category === item.id && styles.filterSelected]}><Text>{categoryLabels.get(item.id)}</Text></Pressable>)}
     </ScrollView>}
     {(filterCount > 0 || category) && <Pressable accessibilityRole="button" onPress={() => { setStock('all'); setActive('all'); setTracking('all'); setCategory(null); }}><Text style={styles.link}>Clear filters</Text></Pressable>}
+    {isOwner && legacyPending > 0 && <View style={styles.card}>
+      <Text style={styles.label}>{legacyPending} older device changes need review</Text>
+      <Text style={styles.muted}>These changes predate employee tracking. They are saved on this device for manual recovery.</Text>
+    </View>}
     {pendingRows.length > 0 && <View style={styles.card}><Text style={styles.label}>Device changes</Text>{pendingRows.map((item) =>
       <View key={item.id}><Text style={styles.muted}>{item.name} · {item.status === 'rejected' ? 'Needs correction' : 'Pending sync'}</Text>
         {item.error ? <Text style={styles.muted}>{item.error}</Text> : null}
-        {item.status === 'rejected' && <Pressable accessibilityRole="button" onPress={() => void cancelProduct(item.id).then(() => load())}><Text style={styles.link}>Cancel pending change</Text></Pressable>}
+        {item.status === 'rejected' && <Pressable accessibilityRole="button" onPress={() => void cancelProduct(session?.user.id ?? 0, item.id).then(() => load())}><Text style={styles.link}>Cancel pending change</Text></Pressable>}
       </View>)}</View>}
     {pendingStockRows.length > 0 && <View style={styles.card}><Text style={styles.label}>Stock changes</Text>{pendingStockRows.map((item) =>
       <View key={item.id}><Text style={styles.muted}>{item.kind} · {item.status === 'rejected' ? 'Needs correction' : 'Pending sync'}</Text>
         {item.error ? <Text style={styles.muted}>{item.error}</Text> : null}
         {item.status === 'rejected' && <><TextInput style={styles.input} keyboardType="decimal-pad" placeholder="Correct quantity" value={correction[item.id] ?? ''} onChangeText={(value) => setCorrection((old) => ({ ...old, [item.id]: value }))} />
-          <Pressable accessibilityRole="button" onPress={() => void correctStock(item.id, commandId(), correction[item.id] ?? '').then(() => load()).catch((cause) => toast.error(cause instanceof Error ? cause.message : 'Could not correct stock change.'))}><Text style={styles.link}>Save correction for sync</Text></Pressable>
-          <Pressable accessibilityRole="button" onPress={() => void cancelStock(item.id).then(() => load())}><Text style={styles.link}>Cancel pending change</Text></Pressable></>}
+          <Pressable accessibilityRole="button" onPress={() => void correctStock(session?.user.id ?? 0, item.id, commandId(), correction[item.id] ?? '').then(() => load()).catch((cause) => toast.error(cause instanceof Error ? cause.message : 'Could not correct stock change.'))}><Text style={styles.link}>Save correction for sync</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={() => void cancelStock(session?.user.id ?? 0, item.id).then(() => load())}><Text style={styles.link}>Cancel pending change</Text></Pressable></>}
       </View>)}</View>}
     {error ? <Pressable accessibilityRole="button" onPress={() => void load()}><Text style={styles.link}>Retry loading products</Text></Pressable> : null}
     {loading && items.length === 0 ? <ActivityIndicator color={palette.primary} /> : <FlatList data={items} keyExtractor={(item) => item.id}
@@ -269,6 +282,11 @@ export function ProductFormScreen({ editing = false }: { editing?: boolean }) {
   }
   async function save() {
     if (!token || !businessId || busy || duplicateLoading || !duplicateReady) return;
+    if (session?.account?.role === 'employee' && session.account.uses_legacy_access === false
+        && !session.account.permissions?.includes(editing ? 'catalog.edit' : 'catalog.create')) {
+      toast.error('Your role cannot save this product.');
+      return;
+    }
     if (!name.trim()) { toast.error('Enter a product name.'); return; }
     let input: ProductInput; let creationInput: ProductInput;
     if (editing && productType === 'variant') {
@@ -304,7 +322,7 @@ export function ProductFormScreen({ editing = false }: { editing?: boolean }) {
         catch (cause) {
           if (Platform.OS === 'web' || !(cause instanceof ApiError) || cause.status !== 0) throw cause;
           const file = await stageProductImage(imageUri, command);
-          await queueProduct(command, businessId, 'update', result.product.id, input, file);
+          await queueProduct(session?.user.id ?? 0, command, businessId, 'update', result.product.id, input, file);
           photoPending = true;
         }
       } else if (removeImage && editing) await api.removeProductImage(token, businessId, result.product.id);
@@ -320,7 +338,7 @@ export function ProductFormScreen({ editing = false }: { editing?: boolean }) {
       if (!libraryImage && Platform.OS !== 'web' && cause instanceof ApiError && cause.status === 0) {
         try {
           const file = imageUri ? await stageProductImage(imageUri, command) : null;
-          await queueProduct(command, businessId, editing ? 'update' : 'create', editing ? id ?? null : input.id ?? null, editing ? input : creationInput, file);
+          await queueProduct(session?.user.id ?? 0, command, businessId, editing ? 'update' : 'create', editing ? id ?? null : input.id ?? null, editing ? input : creationInput, file);
           toast.info('Product saved on this device. Pending sync.');
           router.replace('/products' as Href);
           return;

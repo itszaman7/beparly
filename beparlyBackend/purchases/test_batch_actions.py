@@ -1,6 +1,6 @@
 import json
 import uuid
-from datetime import date
+from stockkeeper.services import business_today
 from decimal import Decimal
 from io import BytesIO
 from urllib.parse import urlencode
@@ -55,7 +55,7 @@ class BatchActionTests(TestCase):
             'notes': 'Original delivery note',
             'lines': [{'product_id': str(self.product.pk), 'quantity': '2', 'unit_cost': '4'}]})
         if completed:
-            complete_purchase(row, self.owner, uuid.uuid4(), '0', None, date(2026, 11, 30))
+            complete_purchase(row, self.owner, uuid.uuid4(), '0', None, business_today(row.business))
             row.refresh_from_db()
         return row
 

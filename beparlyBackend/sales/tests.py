@@ -45,6 +45,62 @@ class SalePostingTests(TestCase):
         data.update(changes)
         return data
 
+    def test_checkout_role_separates_payment_from_discount(self):
+        from accounts.models import AuthSession, TeamRole
+
+        employee = User.objects.create_user(phone='01812345678')
+        role = TeamRole.objects.create(business=self.business, name='Cashier', permissions=['sales.post'])
+        BusinessMember.objects.create(business=self.business, user=employee, role=BusinessMember.EMPLOYEE,
+                                      team_role=role, can_post_stock=False)
+        token = AuthSession.issue(employee)
+        url = f'/api/v1/businesses/{self.business.pk}/sales/'
+
+        def post(**changes):
+            return self.client.post(url, self.payload(**changes), content_type='application/json',
+                                    HTTP_AUTHORIZATION=f'Bearer {token}', HTTP_X_COMMAND_ID=str(uuid.uuid4()))
+
+        self.assertEqual(post().status_code, 403)
+        role.permissions.append('sales.checkout_payment')
+        role.save(update_fields=['permissions'])
+        self.assertEqual(post(discount='1.00', paid='19.00').status_code, 403)
+        adjusted = [{'product_id': str(self.product.pk), 'quantity': '2', 'unit_price': '9.00'}]
+        self.assertEqual(post(lines=adjusted, paid='18.00').status_code, 403)
+        self.assertFalse(Sale.objects.filter(business=self.business).exists())
+        self.assertEqual(post().status_code, 201)
+        role.permissions.append('sales.price_override')
+        role.save(update_fields=['permissions'])
+        response = post(lines=adjusted, paid='18.00')
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(response.json()['sale']['total'], '18.00')
+
+    def test_later_collection_requires_grant_and_respects_own_sales(self):
+        from accounts.models import AuthSession, TeamRole
+
+        employee = User.objects.create_user(phone='01812345678')
+        role = TeamRole.objects.create(business=self.business, name='Collector', permissions=['sales.view_own'])
+        BusinessMember.objects.create(business=self.business, user=employee, role=BusinessMember.EMPLOYEE,
+                                      team_role=role, can_post_stock=False)
+        buyer = Contact.objects.create(business=self.business, name='Buyer', is_customer=True)
+        payload = self.payload(customer_id=str(buyer.pk), paid='0')
+        own = create_sale(self.business, employee, uuid.uuid4(), payload)
+        other = create_sale(self.business, self.owner, uuid.uuid4(), payload)
+        token = AuthSession.issue(employee)
+        root = f'/api/v1/businesses/{self.business.pk}/sales/'
+
+        def collect(sale):
+            return self.client.post(root + f'{sale.pk}/payments/',
+                                    {'amount': '5', 'account_id': str(self.cash.pk)}, content_type='application/json',
+                                    HTTP_AUTHORIZATION=f'Bearer {token}', HTTP_X_COMMAND_ID=str(uuid.uuid4()))
+
+        self.assertEqual(collect(own).status_code, 403)
+        role.permissions.append('sales.collect')
+        role.save(update_fields=['permissions'])
+        self.assertEqual(collect(other).status_code, 404)
+        payment = collect(own)
+        self.assertEqual(payment.status_code, 201, payment.content)
+        self.assertNotIn('profit', payment.json()['sale'])
+        self.assertEqual(SalePayment.objects.filter(sale=own).count(), 1)
+
     def test_sale_posts_stock_revenue_cogs_and_receipt_atomically_and_is_idempotent(self):
         command = uuid.uuid4()
         sale = create_sale(self.business, self.owner, command, self.payload())

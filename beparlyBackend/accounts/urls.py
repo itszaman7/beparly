@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import team_roles, team_verification, views
 
 urlpatterns = [
     path('auth/login/', views.login),
@@ -16,5 +16,12 @@ urlpatterns = [
     path('businesses/<int:business_id>/logo/', views.business_logo),
     path('businesses/<int:business_id>/employees/', views.employees),
     path('businesses/<int:business_id>/employees/<int:user_id>/permissions/', views.employee_permissions),
+    path('businesses/<int:business_id>/employees/<int:user_id>/status/', views.employee_status),
+    path('businesses/<int:business_id>/employees/<int:user_id>/role/', team_roles.assign_role),
+    path('businesses/<int:business_id>/team/roles/', team_roles.roles),
+    path('businesses/<int:business_id>/team/roles/<int:role_id>/', team_roles.roles),
+    path('businesses/<int:business_id>/team/invitations/', team_verification.request_verification),
+    path('businesses/<int:business_id>/employees/<int:user_id>/phone-change/', team_verification.request_verification),
+    path('auth/team-verification/', team_verification.confirm_verification),
     path('businesses/<int:business_id>/inventory-settings/', views.inventory_settings),
 ]

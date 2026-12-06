@@ -7,6 +7,7 @@ import { AppSymbol } from '@/components/app-symbol';
 import { AppText as Text } from '@/components/app-text';
 import { DateField } from '@/components/date-field';
 import { useAuth } from '@/features/auth/auth-context';
+import { canReadReport } from '@/features/reports/access';
 import { formatBdt } from '@/features/products/product-rules';
 import { reportItems } from '@/features/reports/catalog';
 import { businessToday, periodStart } from '@/features/reports/dates';
@@ -23,6 +24,8 @@ const balanceNames = ['current-stock', 'stock-valuation', 'expiry', 'customer-du
 export default function ReportDetail() {
   const { name, account_code: initialAccount, start_date: initialStart, end_date: initialEnd } = useLocalSearchParams<{ name: string; account_code?: string; start_date?: string; end_date?: string }>();
   const { session } = useAuth();
+  const canReschedule = (kind: 'sale' | 'purchase') => session?.account?.role === 'owner'
+    || !!session?.account?.permissions?.includes(kind === 'sale' ? 'dues.customer_reschedule' : 'dues.supplier_reschedule');
   const item = reportItems.find((row) => row.name === name);
   const businessId = session?.account?.business.id;
   const today = businessToday(session?.account?.business.timezone);
@@ -47,7 +50,7 @@ export default function ReportDetail() {
   const data = state?.key === key ? state.data : null;
   const error = state?.key === key ? state.error : '';
   useEffect(() => {
-    if (!session?.token || !businessId || !item || !name || invalid || session.account?.role !== 'owner' || (name === 'general-ledger' && !accountCode)) return;
+    if (!session?.token || !businessId || !item || !name || invalid || !canReadReport(session?.account, name ?? '') || (name === 'general-ledger' && !accountCode)) return;
     const query = new URLSearchParams();
     if (balance) query.set('as_of', end); else { query.set('start_date', start); query.set('end_date', end); }
     if (name === 'general-ledger') { query.set('as_of', end); query.set('account_code', accountCode); }
@@ -58,7 +61,7 @@ export default function ReportDetail() {
       if (active) setState({ key, data: result, error: '' });
     }).catch((problem: Error) => { if (active) setState({ key, data: null, error: problem.message }); });
     return () => { active = false; };
-  }, [session?.token, session?.account?.role, businessId, item, name, invalid, balance, start, end, accountCode, locationId, page, retry, key]);
+  }, [session?.token, session?.account, businessId, item, name, invalid, balance, start, end, accountCode, locationId, page, retry, key]);
   useEffect(() => {
     if (!session?.token || !businessId || item?.group !== 'Inventory') return;
     let active = true;
@@ -93,7 +96,7 @@ export default function ReportDetail() {
     } catch (problem) { setRevisionError(problem instanceof Error ? problem.message : 'Could not update due date.'); }
     finally { setSavingRevision(false); }
   }
-  if (session?.account?.role !== 'owner' || !item) return null;
+  if (!canReadReport(session?.account, name ?? '') || !item) return null;
   const rows: Record<string, unknown>[] = data?.rows ?? (data?.groups ? Object.values(data.groups).flat() : []);
   return <SafeAreaView style={styles.safe}><ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={retry > 0 && loading && !invalid} onRefresh={() => setRetry((value) => value + 1)} />}>
     <View style={styles.heading}><Pressable onPress={() => { releaseWebFocus(); router.back(); }} accessibilityRole="button" accessibilityLabel="Back to reports" style={styles.back}><AppSymbol name="back" size={20} color="#15211F" /></Pressable><View style={{ flex: 1 }}><Text style={styles.eyebrow}>{item.group.toUpperCase()}</Text><Text style={styles.title}>{item.title}</Text></View></View>
@@ -129,7 +132,7 @@ export default function ReportDetail() {
       {rows.length === 0 ? <View style={styles.card}><Text style={styles.muted}>No posted records for these dates.</Text></View> : rows.map((row, index) => {
         const title = value(row, 'name') || value(row, 'contact_name') || value(row, 'description') || value(row, 'date') || value(row, 'period') || value(row, 'id');
         const amount = value(row, 'amount') || value(row, 'value') || value(row, 'outstanding') || value(row, 'running_balance') || value(row, 'profit_loss') || value(row, 'quantity');
-        return <View key={`${value(row, 'id') || value(row, 'date')}-${index}`} style={styles.card}><Pressable onPress={() => openRow(row)} accessibilityRole="button" style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}><View style={{ flex: 1, gap: 4 }}><Text style={styles.rowTitle}>{title}</Text><Text style={styles.muted}>{[value(row, 'variant'), value(row, 'date') || value(row, 'event_date'), value(row, 'number'), value(row, 'type') || value(row, 'bucket'), row.due_date !== undefined ? `Due ${value(row, 'due_date') || 'date not set'}` : '', row.expires_on ? `Expires ${value(row, 'expires_on')}` : '', row.status ? value(row, 'status').replaceAll('_', ' ') : '', row.quantity !== undefined && row.value !== undefined ? `${value(row, 'quantity')} units` : '', row.debit !== undefined ? `Dr ${formatBdt(value(row, 'debit'))}` : '', row.credit !== undefined ? `Cr ${formatBdt(value(row, 'credit'))}` : ''].filter(Boolean).join(' · ')}</Text></View><Text style={styles.amount}>{amount && (row.quantity !== undefined && !row.amount && !row.value && !row.outstanding && !row.running_balance ? amount : formatBdt(amount))}</Text><AppSymbol name="chevron" size={15} color="#52635E" /></Pressable>{typeof row.sale_id === 'string' && <SaleLink sale={row as ReportSalePreview} compact />}{(name === 'customer-dues' || name === 'supplier-dues') && row.document_type !== 'opening' && <Pressable accessibilityRole="button" onPress={() => { setRevision({ id: value(row, 'id'), kind: name === 'customer-dues' ? 'sale' : 'purchase', date: value(row, 'due_date'), reason: '', command: commandId() }); setRevisionError(''); }}><Text style={styles.link}>Reschedule</Text></Pressable>}</View>;
+        return <View key={`${value(row, 'id') || value(row, 'date')}-${index}`} style={styles.card}><Pressable onPress={() => openRow(row)} accessibilityRole="button" style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}><View style={{ flex: 1, gap: 4 }}><Text style={styles.rowTitle}>{title}</Text><Text style={styles.muted}>{[value(row, 'variant'), value(row, 'date') || value(row, 'event_date'), value(row, 'number'), value(row, 'type') || value(row, 'bucket'), row.due_date !== undefined ? `Due ${value(row, 'due_date') || 'date not set'}` : '', row.expires_on ? `Expires ${value(row, 'expires_on')}` : '', row.status ? value(row, 'status').replaceAll('_', ' ') : '', row.quantity !== undefined && row.value !== undefined ? `${value(row, 'quantity')} units` : '', row.debit !== undefined ? `Dr ${formatBdt(value(row, 'debit'))}` : '', row.credit !== undefined ? `Cr ${formatBdt(value(row, 'credit'))}` : ''].filter(Boolean).join(' · ')}</Text></View><Text style={styles.amount}>{amount && (row.quantity !== undefined && !row.amount && !row.value && !row.outstanding && !row.running_balance ? amount : formatBdt(amount))}</Text><AppSymbol name="chevron" size={15} color="#52635E" /></Pressable>{typeof row.sale_id === 'string' && <SaleLink sale={row as ReportSalePreview} compact />}{(name === 'customer-dues' || name === 'supplier-dues') && canReschedule(name === 'customer-dues' ? 'sale' : 'purchase') && row.document_type !== 'opening' && <Pressable accessibilityRole="button" onPress={() => { setRevision({ id: value(row, 'id'), kind: name === 'customer-dues' ? 'sale' : 'purchase', date: value(row, 'due_date'), reason: '', command: commandId() }); setRevisionError(''); }}><Text style={styles.link}>Reschedule</Text></Pressable>}</View>;
       })}
       {revision && <View style={styles.controls}><Text style={styles.section}>Reschedule due date</Text><DateField label="New due date" value={revision.date} onChange={(date) => setRevision({ ...revision, date })} /><TextInput value={revision.reason} onChangeText={(reason) => setRevision({ ...revision, reason })} style={styles.input} placeholder="Reason for change" accessibilityLabel="Reason for rescheduling" />{!!revisionError && <Text style={styles.error}>{revisionError}</Text>}<View style={styles.pages}><Pressable onPress={() => setRevision(null)} style={styles.choice}><Text style={styles.choiceText}>Cancel</Text></Pressable><Pressable onPress={() => void saveRevision()} disabled={savingRevision} style={styles.retry}><Text style={styles.retryText}>{savingRevision ? 'Saving…' : 'Save date'}</Text></Pressable></View></View>}
       <View style={styles.pages}>{page > 1 && <Pressable onPress={() => setPage((n) => n - 1)} style={styles.retry}><Text style={styles.retryText}>Previous</Text></Pressable>}{data.next_page && <Pressable onPress={() => setPage(data.next_page ?? 1)} style={styles.retry}><Text style={styles.retryText}>Next page</Text></Pressable>}</View>

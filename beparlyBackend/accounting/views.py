@@ -19,15 +19,18 @@ from .formatting import decimal_text
 from stockkeeper.services import business_today
 
 
-def owner(request, business_id):
+from accounts.team_policy import MONEY_BALANCES, MONEY_HISTORY, MONEY_WRITE_BY_KIND, allows
+
+
+def owner(request, business_id, permission=None):
     session = current_session(request)
     if not session:
         return None, error('unauthorized', 'Please sign in.', 401)
     member = current_member(session, business_id)
     if not member:
         return None, error('not_found', 'Business not found.', 404)
-    if member.role != BusinessMember.OWNER:
-        return None, error('forbidden', 'Only the owner can manage money.', 403)
+    if member.role != BusinessMember.OWNER and (permission is None or not allows(member, permission)):
+        return None, error('forbidden', 'You do not have access to this money action.', 403)
     return member, None
 
 
@@ -80,13 +83,28 @@ def serialize_ledger_account(item):
 def money_accounts(request, business_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
-    member, problem = owner(request, business_id)
+    purpose = request.GET.get('purpose') if request.method == 'GET' else None
+    choices = {'in': 'money.in', 'out': 'money.out', 'expense': 'money.expense', 'transfer': 'money.transfer'}
+    read_permission = choices.get(purpose, MONEY_BALANCES)
+    member, problem = owner(request, business_id, read_permission if request.method == 'GET' else 'money.manage_accounts')
     if problem:
         return problem
     setup_business(member.business)
     if request.method == 'GET':
         accounts = MoneyAccount.objects.filter(business_id=business_id).select_related('ledger_account').order_by('-created_at', '-id')
         rows = [serialize_account(item) for item in accounts]
+        if purpose in choices and not allows(member, MONEY_BALANCES):
+            return JsonResponse({
+                'accounts': [{key: value for key, value in row.items() if key != 'balance'} for row in rows],
+                'available_money': '0', 'ledger_accounts': [], 'party_accounts': [],
+                'income_accounts': [], 'posted_revenue': '0',
+            })
+        if member.role != BusinessMember.OWNER:
+            return JsonResponse({
+                'accounts': rows,
+                'available_money': decimal_text(sum((Decimal(row['balance']) for row in rows), Decimal('0'))),
+                'ledger_accounts': [], 'party_accounts': [], 'income_accounts': [], 'posted_revenue': '0',
+            })
         income_accounts = LedgerAccount.objects.filter(business_id=business_id, type='income', is_active=True).order_by('name', 'code')
         income_rows = [serialize_income_account(item) for item in income_accounts]
         ledger_accounts = LedgerAccount.objects.filter(business_id=business_id, is_active=True).exclude(code__in=['AR', 'AP']).order_by('type', 'name', 'code')
@@ -116,7 +134,18 @@ def money_accounts(request, business_id):
 def money_transactions(request, business_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
-    member, problem = owner(request, business_id)
+    data = None
+    permission = MONEY_HISTORY
+    if request.method == 'POST':
+        try:
+            data = body(request)
+        except ValueError as exc:
+            return error('invalid_input', str(exc))
+        if not isinstance(data, dict):
+            return error('invalid_input', 'Choose a money transaction type.')
+        kind = data.get('kind')
+        permission = MONEY_WRITE_BY_KIND.get(kind) if isinstance(kind, str) else None
+    member, problem = owner(request, business_id, permission)
     if problem:
         return problem
     setup_business(member.business)
@@ -124,7 +153,6 @@ def money_transactions(request, business_id):
         rows = MoneyTransaction.objects.filter(business_id=business_id).select_related('journal', 'expense').order_by('-created_at')[:50]
         return JsonResponse({'transactions': [serialize_txn(item) for item in rows]})
     try:
-        data = body(request)
         account = MoneyAccount.objects.filter(business_id=business_id, pk=data.get('account_id')).first()
         if not account:
             raise AccountingError('Choose a money account.')
@@ -146,7 +174,7 @@ def money_transactions(request, business_id):
 def expense_detail(request, business_id, transaction_id):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
-    _, problem = owner(request, business_id)
+    _, problem = owner(request, business_id, MONEY_HISTORY)
     if problem:
         return problem
     item = MoneyTransaction.objects.filter(business_id=business_id, pk=transaction_id, kind='expense')\
@@ -161,7 +189,7 @@ def expense_detail(request, business_id, transaction_id):
 def money_account_ledger(request, business_id, account_id):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
-    member, problem = owner(request, business_id)
+    member, problem = owner(request, business_id, 'money.ledger')
     if problem:
         return problem
     try:
@@ -220,7 +248,7 @@ def money_account_ledger(request, business_id, account_id):
 def reverse_transaction(request, business_id, transaction_id):
     if request.method != 'POST':
         return error('method_not_allowed', 'Use POST.', 405)
-    member, problem = owner(request, business_id)
+    member, problem = owner(request, business_id, 'money.reverse')
     if problem:
         return problem
     txn = MoneyTransaction.objects.filter(business_id=business_id, pk=transaction_id).select_related('journal').first()
@@ -254,10 +282,17 @@ def reverse_transaction(request, business_id, transaction_id):
 def contacts(request, business_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
-    member, problem = owner(request, business_id)
-    if problem:
-        return problem
+    session = current_session(request)
+    if not session:
+        return error('unauthorized', 'Please sign in.', 401)
+    member = current_member(session, business_id)
+    if not member:
+        return error('not_found', 'Business not found.', 404)
     if request.method == 'GET':
+        customer = allows(member, 'contacts.customer_view')
+        supplier = allows(member, 'contacts.supplier_view')
+        if not (customer or supplier):
+            return error('forbidden', 'Your role cannot view contacts.', 403)
         try:
             page = int(request.GET.get('page', '1'))
             if not 1 <= page <= 100000:
@@ -270,6 +305,8 @@ def contacts(request, business_id):
         search = request.GET.get('search', '').strip()[:100]
         rows = Contact.objects.filter(business_id=business_id).select_related(
             'receivable_account', 'payable_account')
+        if not (customer and supplier):
+            rows = rows.filter(is_customer=True) if customer else rows.filter(is_supplier=True)
         if role == 'customer':
             rows = rows.filter(is_customer=True)
         elif role == 'supplier':
@@ -279,13 +316,16 @@ def contacts(request, business_id):
                                Q(address__icontains=search) | Q(area__icontains=search) |
                                Q(district__icontains=search))
         rows = list(rows.order_by('name', 'id')[(page - 1) * 100:page * 100 + 1])
-        return JsonResponse({'contacts': [serialize_contact(item) for item in rows[:100]],
+        return JsonResponse({'contacts': [serialize_contact(item, member) for item in rows[:100]],
                              'next_page': page + 1 if len(rows) > 100 else None})
     try:
         data = body(request)
         name = str(data.get('name', '')).strip()
         if len(name) > 160 or type(data.get('is_customer')) is not bool or type(data.get('is_supplier')) is not bool:
             raise AccountingError('Enter a name and choose customer, supplier, or both.')
+        roles = [role for role in ('customer', 'supplier') if data[f'is_{role}']]
+        if not roles or not all(allows(member, f'contacts.{role}_create') for role in roles):
+            return error('forbidden', 'Your role cannot create this type of contact.', 403)
         phone = normalize_customer_phone(data.get('phone')) if data['is_customer'] and name != 'Walk-in Customer' else str(data.get('phone', '')).strip()[:20]
         customer_type = data.get('customer_type', Contact.REGULAR)
         if customer_type not in dict(Contact.CUSTOMER_TYPE_CHOICES):
@@ -295,31 +335,69 @@ def contacts(request, business_id):
             area=str(data.get('area', '')).strip()[:100], notes=str(data.get('notes', '')).strip(), created_by=current_session(request).user,
             is_customer=data['is_customer'], is_supplier=data['is_supplier'])
         item = ensure_party_accounts(item)
-        return JsonResponse({'contact': serialize_contact(item)}, status=201)
+        return JsonResponse({'contact': serialize_contact(item, member)}, status=201)
     except (ValueError, ValidationError, AccountingError) as exc:
         return error('invalid_input', str(exc))
 
 
-def serialize_contact(item):
-    return {'id': str(item.pk), 'name': item.name, 'phone': item.phone,
+def serialize_contact(item, member=None):
+    result = {'id': str(item.pk), 'name': item.name, 'phone': item.phone,
             'address': item.address, 'district': item.district, 'area': item.area, 'notes': item.notes, 'customer_type': item.customer_type,
             'is_customer': item.is_customer, 'is_supplier': item.is_supplier,
-            'customer_ledger_id': item.receivable_account.code if item.receivable_account_id else None,
-            'supplier_ledger_id': item.payable_account.code if item.payable_account_id else None,
-            **contact_position(item)}
+    }
+    financial = contact_position(item) if not member or any(
+        allows(member, f'contacts.{role}_statement') for role in ('customer', 'supplier')
+    ) else {}
+    if not member or allows(member, 'contacts.customer_statement'):
+        result.update(customer_ledger_id=item.receivable_account.code if item.receivable_account_id else None,
+                      customer_advance=financial.get('customer_advance', '0'), to_collect=financial.get('to_collect', '0'))
+    if not member or allows(member, 'contacts.supplier_statement'):
+        result.update(supplier_ledger_id=item.payable_account.code if item.payable_account_id else None,
+                      supplier_advance=financial.get('supplier_advance', '0'), to_pay=financial.get('to_pay', '0'))
+    return result
 
 
 def contact_detail(request, business_id, contact_id):
-    if request.method != 'GET':
-        return error('method_not_allowed', 'Use GET.', 405)
-    _, problem = owner(request, business_id)
-    if problem:
-        return problem
+    if request.method not in ('GET', 'PATCH'):
+        return error('method_not_allowed', 'Use GET or PATCH.', 405)
+    session = current_session(request)
+    if not session:
+        return error('unauthorized', 'Please sign in.', 401)
+    member = current_member(session, business_id)
+    if not member:
+        return error('not_found', 'Business not found.', 404)
     item = Contact.objects.select_related('receivable_account', 'payable_account').filter(business_id=business_id, pk=contact_id).first()
     if not item:
         return error('not_found', 'Contact not found.', 404)
-    lines = JournalLine.objects.filter(contact=item).select_related('entry', 'account').order_by('-entry__created_at')[:50]
-    return JsonResponse({'contact': serialize_contact(item), 'statement': [
+    roles = [role for role in ('customer', 'supplier') if getattr(item, f'is_{role}')]
+    if request.method == 'PATCH':
+        if not roles or not all(allows(member, f'contacts.{role}_edit') for role in roles):
+            return error('forbidden', 'Your role cannot edit this contact.', 403)
+        try:
+            data = body(request)
+            fields = {'name': 160, 'phone': 20, 'address': 255, 'district': 80, 'area': 80, 'notes': 1000}
+            if not isinstance(data, dict) or not data or not set(data) <= fields.keys():
+                return error('invalid_input', 'Choose contact details to update.')
+            for field, value in data.items():
+                if not isinstance(value, str) or len(value.strip()) > fields[field]:
+                    return error('invalid_input', f'Check {field}.')
+                setattr(item, field, normalize_customer_phone(value) if field == 'phone' and item.is_customer else value.strip())
+            item.save(update_fields=list(data))
+        except (ValueError, ValidationError, IntegrityError) as exc:
+            return error('invalid_input', 'Check the contact details.' if isinstance(exc, IntegrityError) else str(exc))
+        return JsonResponse({'contact': serialize_contact(item, member)})
+    if not any(allows(member, f'contacts.{role}_view') for role in roles):
+        return error('not_found', 'Contact not found.', 404)
+    lines = JournalLine.objects.filter(contact=item).select_related('entry', 'account')
+    if member.role != BusinessMember.OWNER:
+        permitted = Q(pk__in=[])
+        if allows(member, 'contacts.customer_statement'):
+            permitted |= Q(account_id=item.receivable_account_id) | Q(account__code='CUSTOMER_ADVANCE')
+        if allows(member, 'contacts.supplier_statement'):
+            permitted |= Q(account_id=item.payable_account_id) | Q(account__code='SUPPLIER_ADVANCE')
+        lines = lines.filter(permitted)
+    lines = lines.order_by('-entry__created_at')[:50]
+    return JsonResponse({'contact': serialize_contact(item, member), 'statement': [
         {'date': line.entry.event_date.isoformat(), 'description': line.entry.description,
          'kind': line.account.code, 'debit': str(line.debit), 'credit': str(line.credit)} for line in lines]})
 
@@ -330,7 +408,10 @@ def financial_categories(request, business_id, category_type):
         return error('method_not_allowed', 'Use GET or POST.', 405)
     if category_type not in ('expense', 'income'):
         return error('not_found', 'Category type not found.', 404)
-    member, problem = owner(request, business_id)
+    permission = 'money.manage_categories'
+    if request.method == 'GET' and request.GET.get('purpose') == 'posting':
+        permission = 'money.expense' if category_type == 'expense' else 'money.in'
+    member, problem = owner(request, business_id, permission)
     if problem:
         return problem
     setup_business(member.business)
@@ -365,7 +446,7 @@ def income_categories(request, business_id):
 def income_category_detail(request, business_id, category_id):
     if request.method != 'PATCH':
         return error('method_not_allowed', 'Use PATCH.', 405)
-    member, problem = owner(request, business_id)
+    member, problem = owner(request, business_id, 'money.manage_categories')
     if problem:
         return problem
     try:

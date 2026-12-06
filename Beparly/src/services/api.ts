@@ -5,6 +5,9 @@ export type Account = {
   user: { id: number; name: string; phone: string; avatar_url: string | null };
   business: { id: number; name: string; phone?: string; address?: string; logo_url?: string | null; show_currency_symbol?: boolean; invoice_footer_text?: string; label_print_settings?: LabelPrintSettings; invoice_paper?: 'A4' | 'A5'; receipt_paper?: '58mm' | '80mm'; timezone?: string };
   role: 'owner' | 'employee';
+  permissions?: string[];
+  uses_legacy_access?: boolean;
+  permission_revision?: string;
   can_manage_purchases?: boolean;
 };
 
@@ -12,10 +15,11 @@ export type LabelPrintSettings = { paper: '4x6' | '4x6_metric' | '2x4' | 'custom
   horizontal_offset_mm: number; vertical_offset_mm: number; scale_percent: number; inner_padding_mm: number;
   rotation: 0 | 90 | 180 | 270; safe_margin_mm: number };
 
-export type BusinessProfile = Account['business'] & { role: Account['role']; can_manage_purchases?: boolean };
+export type BusinessProfile = Account['business'] & { role: Account['role']; can_manage_purchases?: boolean; permissions?: string[]; permission_revision?: string; uses_legacy_access?: boolean };
 export type BusinessSwitcherStat = { business_id: number; products: number; locations: number };
-export type AuthResult = { token: string; user: Account['user']; businesses: BusinessProfile[] };
-export type Employee = { id: number; name: string; phone: string; can_manage_locations: boolean; can_post_stock: boolean; can_manage_purchases: boolean };
+export type AuthResult = { token: string; user: Account['user']; businesses: BusinessProfile[]; authorization_expires_at?: string };
+export type Employee = { id: number; name: string; phone: string; can_manage_locations: boolean; can_post_stock: boolean; can_manage_purchases: boolean; is_active?: boolean; team_role_id?: number | null; can_manage?: boolean; uses_legacy_access?: boolean };
+export type TeamRole = { id: number; name: string; permissions: string[]; revision: number; preserves_legacy_access?: boolean };
 export type Supplier = { id: string; name: string; phone: string; address: string; area: string; district: string; notes: string; payment_terms: string; image_url: string | null; to_pay: string; supplier_advance: string; supplier_ledger_id?: string | null; opening_payables?: { id: string; amount: string; paid: string; due: string }[] };
 export type PurchaseLineInput = { product_id: string; variant_id?: string; unit_id?: string; batch_id?: string; quantity: string; unit_cost: string };
 export type AddedRecordNote = { text: string; actor: string; created_at: string };
@@ -262,7 +266,8 @@ export const api = {
     request<{ quotation?: QuotationRecord; sale_draft?: QuotationSaleDraft }>(`businesses/${businessId}/quotations/${id}/${action}/`, 'POST', data, token, commandId),
   quotationCheckout: (token: string, businessId: number, draftId: string, data: { paid: string; due_date?: string; account_id?: string; customer_id?: string; batch_ids?: (string | null)[]; prices?: string[] }, commandId: string) =>
     request<{ sale: SaleRecord }>(`businesses/${businessId}/quotation-sale-drafts/${draftId}/`, 'POST', data, token, commandId),
-  quotationDocumentUrl: (businessId: number, id: string, size: 'a4' | 'a5') => `${apiBaseUrl()}/api/v1/businesses/${businessId}/quotations/${id}/documents/${size}/`,
+  quotationDocumentUrl: (businessId: number, id: string, size: 'a4' | 'a5', output?: 'print' | 'share') =>
+    `${apiBaseUrl()}/api/v1/businesses/${businessId}/quotations/${id}/documents/${size}/${output ? `?output=${output}` : ''}`,
   login: (data: { phone: string; password: string }) => request<AuthResult>('auth/login/', 'POST', data),
   me: (token: string) => request<Omit<AuthResult, 'token'>>('auth/me/', 'GET', undefined, token),
   updateAccountProfile: (token: string, name: string) =>
@@ -284,6 +289,29 @@ export const api = {
   uploadBusinessLogo,
   removeBusinessLogo: (token: string, businessId: number) => request<{ logo_url: null }>(`businesses/${businessId}/logo/`, 'DELETE', undefined, token),
   employees: (token: string, businessId: number) => request<{ employees: Employee[] }>(`businesses/${businessId}/employees/`, 'GET', undefined, token),
+  teamRoles: (token: string, businessId: number) =>
+    request<{ roles: TeamRole[]; permissions: string[] }>(`businesses/${businessId}/team/roles/`, 'GET', undefined, token),
+  inviteEmployee: (token: string, businessId: number, phone: string, roleId: number) =>
+    request<{ expires_at: string; delivery: 'sms' | 'manual'; code?: string }>(`businesses/${businessId}/team/invitations/`, 'POST', { phone, role_id: roleId }, token),
+  teamInvitations: (token: string, businessId: number) =>
+    request<{ invitations: { id: number; phone: string; role: string; status: 'pending' | 'closed' | 'expired' }[] }>(
+      `businesses/${businessId}/team/invitations/`, 'GET', undefined, token,
+    ),
+  requestTeamPhoneChange: (token: string, businessId: number, userId: number, phone: string) =>
+    request<{ expires_at: string; delivery: 'sms' | 'manual'; code?: string }>(`businesses/${businessId}/employees/${userId}/phone-change/`, 'POST', { phone }, token),
+  confirmTeamVerification: (code: string, password: string, token?: string) =>
+    request<{ purpose: 'invite' | 'phone'; business_id: number }>('auth/team-verification/', 'POST', { code, password }, token),
+  saveTeamRole: (token: string, businessId: number, data: Pick<TeamRole, 'name' | 'permissions'>, role?: TeamRole) =>
+    request<{ role: TeamRole }>(
+      `businesses/${businessId}/team/roles/${role ? `${role.id}/` : ''}`,
+      role ? 'PATCH' : 'POST', role ? { ...data, revision: role.revision } : data, token,
+    ),
+  deleteTeamRole: (token: string, businessId: number, roleId: number) =>
+    request<{ id: number }>(`businesses/${businessId}/team/roles/${roleId}/`, 'DELETE', undefined, token),
+  assignTeamRole: (token: string, businessId: number, userId: number, roleId: number) =>
+    request<{ id: number; team_role_id: number }>(`businesses/${businessId}/employees/${userId}/role/`, 'PATCH', { role_id: roleId }, token),
+  setEmployeeStatus: (token: string, businessId: number, userId: number, enabled: boolean) =>
+    request<{ id: number; is_active: boolean }>(`businesses/${businessId}/employees/${userId}/status/`, 'PATCH', { is_active: enabled }, token),
   setLocationPermission: (token: string, businessId: number, userId: number, enabled: boolean) =>
     request<{ employee: Employee }>(`businesses/${businessId}/employees/${userId}/permissions/`, 'PATCH', { can_manage_locations: enabled }, token),
   setStockPermission: (token: string, businessId: number, userId: number, enabled: boolean) =>
@@ -344,10 +372,11 @@ export const api = {
     request<{ items: PurchaseCatalogItem[]; next_page: number | null }>(`businesses/${businessId}/products/purchase-catalog/?search=${encodeURIComponent(search)}&page=${page}`, 'GET', undefined, token),
   barcodeLookup: (token: string, businessId: number, code: string, locationId?: number) =>
     request<{ target: BarcodeTarget }>(`businesses/${businessId}/products/barcodes/lookup/?code=${encodeURIComponent(code)}${locationId ? `&location_id=${locationId}` : ''}`, 'GET', undefined, token),
-  productBarcodeLabelUrl: (businessId: number, productId: string, options: { variantId?: string; unitId?: string; paper: string; count: number }) => {
+  productBarcodeLabelUrl: (businessId: number, productId: string, options: { variantId?: string; unitId?: string; paper: string; count: number; output?: 'print' | 'share' }) => {
     const query = new URLSearchParams({ paper: options.paper, count: String(options.count) });
     if (options.variantId) query.set('variant_id', options.variantId);
     if (options.unitId) query.set('unit_id', options.unitId);
+    if (options.output) query.set('output', options.output);
     return `${apiBaseUrl()}/api/v1/businesses/${businessId}/products/${productId}/barcode-labels/?${query}`;
   },
   ensureProductBarcode: (token: string, businessId: number, productId: string, options: { variant_id?: string; unit_id?: string }) =>
@@ -410,8 +439,8 @@ export const api = {
     request<{ reference_id: string }>(`businesses/${businessId}/stock/transfers/`, 'POST', data, token, commandId),
   fefo: (token: string, businessId: number, id: string, locationId: number) =>
     request<{ recommended_batch_ids: string[] }>(`businesses/${businessId}/products/${id}/fefo/?location_id=${locationId}`, 'GET', undefined, token),
-  moneyAccounts: (token: string, businessId: number) =>
-    request<{ accounts: MoneyAccount[]; available_money: string; ledger_accounts: { id: string; code?: string; name: string; type: string; system_managed?: boolean; balance: string }[]; party_accounts: { id: string; code: string; name: string; type: string; balance: string; contact_id: string; contact_name: string; party_type: 'customer' | 'supplier' }[]; income_accounts: { id: string; name: string; balance: string }[]; posted_revenue: string }>(`businesses/${businessId}/money/accounts/`, 'GET', undefined, token),
+  moneyAccounts: (token: string, businessId: number, purpose?: 'in' | 'out' | 'expense' | 'transfer') =>
+    request<{ accounts: MoneyAccount[]; available_money: string; ledger_accounts: { id: string; code?: string; name: string; type: string; system_managed?: boolean; balance: string }[]; party_accounts: { id: string; code: string; name: string; type: string; balance: string; contact_id: string; contact_name: string; party_type: 'customer' | 'supplier' }[]; income_accounts: { id: string; name: string; balance: string }[]; posted_revenue: string }>(`businesses/${businessId}/money/accounts/${purpose ? `?purpose=${purpose}` : ''}`, 'GET', undefined, token),
   createMoneyAccount: (token: string, businessId: number, data: { name: string; kind: MoneyAccount['kind']; masked_reference?: string; opening_balance?: string }, commandId: string) =>
     request<{ account: MoneyAccount }>(`businesses/${businessId}/money/accounts/`, 'POST', data, token, commandId),
   moneyTransactions: (token: string, businessId: number) =>
@@ -432,10 +461,10 @@ export const api = {
     request<{ transaction: MoneyTransaction }>(`businesses/${businessId}/money/transactions/`, 'POST', data, token, commandId),
   reverseMoneyTransaction: (token: string, businessId: number, id: string, reason: string, commandId: string) =>
     request<{ reversal_id: string }>(`businesses/${businessId}/money/transactions/${id}/reverse/`, 'POST', { reason }, token, commandId),
-  expenseCategories: (token: string, businessId: number) =>
-    request<{ categories: { id: number; name: string; type?: string }[] }>(`businesses/${businessId}/money/expense-categories/`, 'GET', undefined, token),
-  incomeCategories: (token: string, businessId: number) =>
-    request<{ categories: { id: number; name: string; type?: string; can_edit: boolean }[] }>(`businesses/${businessId}/money/income-categories/`, 'GET', undefined, token),
+  expenseCategories: (token: string, businessId: number, posting = false) =>
+    request<{ categories: { id: number; name: string; type?: string }[] }>(`businesses/${businessId}/money/expense-categories/${posting ? '?purpose=posting' : ''}`, 'GET', undefined, token),
+  incomeCategories: (token: string, businessId: number, posting = false) =>
+    request<{ categories: { id: number; name: string; type?: string; can_edit: boolean }[] }>(`businesses/${businessId}/money/income-categories/${posting ? '?purpose=posting' : ''}`, 'GET', undefined, token),
   createFinancialCategory: (token: string, businessId: number, type: 'expense' | 'income', name: string) =>
     request<{ category: { id: number; name: string; type: string } }>(`businesses/${businessId}/money/${type}-categories/`, 'POST', { name, type }, token),
   renameIncomeCategory: (token: string, businessId: number, categoryId: number, name: string) =>
@@ -452,8 +481,11 @@ export const api = {
     request<{ notes: (AddedRecordNote & { record_id: string })[] }>(`businesses/${businessId}/sales/batch/notes/`, 'POST', { ids, note }, token, commandId),
   salesHubSummary: (token: string, businessId: number) =>
     request<SalesHubSummary>(`businesses/${businessId}/sales/hub-summary/`, 'GET', undefined, token),
-  salesOptions: (token: string, businessId: number, includeContacts = true) =>
-    request<{ accounts: MoneyAccount[]; contacts: Contact[]; categories: { id: number; name: string }[] }>(`businesses/${businessId}/sales/options/${includeContacts ? '' : '?include_contacts=false'}`, 'GET', undefined, token),
+  salesOptions: (token: string, businessId: number, includeContacts = true, purpose?: 'collection' | 'refund') =>
+    request<{ accounts: MoneyAccount[]; contacts: Contact[]; categories: { id: number; name: string }[] }>(
+      `businesses/${businessId}/sales/options/${purpose ? `?purpose=${purpose}` : includeContacts ? '' : '?include_contacts=false'}`,
+      'GET', undefined, token,
+    ),
   createSalesIncomeCategory: (token: string, businessId: number, name: string) =>
     request<{ category: { id: number; name: string } }>(`businesses/${businessId}/sales/options/`, 'POST', { name }, token),
   createSalesCustomer: (token: string, businessId: number, data: { phone: string; name?: string; address?: string; district?: string; area?: string; notes?: string }) =>
@@ -478,7 +510,12 @@ export const api = {
     request<{ sale: SaleRecord; disposition_id: string }>(`businesses/${businessId}/sales/${saleId}/returns/${returnId}/receipts/${receiptId}/dispositions/`, 'POST', data, token, commandId),
   refundSaleReturn: (token: string, businessId: number, saleId: string, returnId: string, data: { amount: string; account_id: string; refund_confirmed: true; confirmation_reference: string }, commandId: string) =>
     request<{ sale: SaleRecord; refund_id: string }>(`businesses/${businessId}/sales/${saleId}/returns/${returnId}/refunds/`, 'POST', data, token, commandId),
-  documentUrl: (businessId: number, saleId: string, kind: 'invoice' | 'receipt' | 'label' | 'challan', paper?: string) => `${apiBaseUrl()}/api/v1/businesses/${businessId}/sales/${saleId}/documents/${kind}/${paper ? `?paper=${encodeURIComponent(paper)}` : ''}`,
-  batchDocumentUrl: (businessId: number, type: 'sale' | 'purchase', kind: 'invoice' | 'label' | 'summary' | 'challan', ids: string[]) =>
-    `${apiBaseUrl()}/api/v1/businesses/${businessId}/${type === 'sale' ? 'sales' : 'purchases'}/batch/documents/${kind}/?${ids.map(id => `id=${encodeURIComponent(id)}`).join('&')}`,
+  documentUrl: (businessId: number, saleId: string, kind: 'invoice' | 'receipt' | 'label' | 'challan', paper?: string, output?: 'print' | 'share') => {
+    const query = new URLSearchParams();
+    if (paper) query.set('paper', paper);
+    if (output) query.set('output', output);
+    return `${apiBaseUrl()}/api/v1/businesses/${businessId}/sales/${saleId}/documents/${kind}/${query.size ? `?${query}` : ''}`;
+  },
+  batchDocumentUrl: (businessId: number, type: 'sale' | 'purchase', kind: 'invoice' | 'label' | 'summary' | 'challan', ids: string[], output?: 'print' | 'share') =>
+    `${apiBaseUrl()}/api/v1/businesses/${businessId}/${type === 'sale' ? 'sales' : 'purchases'}/batch/documents/${kind}/?${ids.map(id => `id=${encodeURIComponent(id)}`).join('&')}${output ? `&output=${output}` : ''}`,
 };

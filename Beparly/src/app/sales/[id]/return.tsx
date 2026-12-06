@@ -19,6 +19,15 @@ type ReturnLine = NonNullable<NonNullable<SaleRecord['returns']>[number]['lines'
 
 export default function SaleReturnPage() {
   const { session } = useAuth();
+  const grants = session?.account?.permissions ?? [];
+  const isOwner = session?.account?.role === 'owner';
+  const hasScope = grants.includes('sales.view_own') || grants.includes('sales.view_all');
+  const canRefund = isOwner || (hasScope && grants.includes('sales.refund'));
+  const canCredit = isOwner || (hasScope && grants.includes('sales.credit'));
+  const canReceive = isOwner || (hasScope && grants.includes('sales.receive_return'))
+    || session?.account?.uses_legacy_access !== false;
+  const canDecide = isOwner || (hasScope && grants.includes('sales.return_disposition'));
+  const canClassifyReceipt = canDecide || session?.account?.uses_legacy_access !== false;
   const { id } = useLocalSearchParams<{ id: string }>();
   const businessId = session?.account?.business.id;
   const [sale, setSale] = useState<SaleRecord | null>(null);
@@ -53,13 +62,13 @@ export default function SaleReturnPage() {
     if (!session || !businessId || !id) return;
     const [result, options, stock] = await Promise.all([
       api.sale(session.token, businessId, id),
-      api.salesOptions(session.token, businessId),
-      api.locations(session.token, businessId),
+      canRefund ? api.salesOptions(session.token, businessId, false, 'refund') : null,
+      canReceive || canDecide ? api.locations(session.token, businessId) : null,
     ]);
     setSale(result.sale);
-    setAccounts(options.accounts.filter((item) => item.is_active));
-    setLocations(stock.locations.filter((item) => item.is_active));
-  }, [session, businessId, id]);
+    setAccounts((options?.accounts ?? []).filter((item) => item.is_active));
+    setLocations((stock?.locations ?? []).filter((item) => item.is_active));
+  }, [session, businessId, id, canRefund, canReceive, canDecide]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -112,7 +121,7 @@ export default function SaleReturnPage() {
   }
 
   function chooseReceipt(creditId: string, line: ReturnLine) {
-    setReceipt({ creditId, line }); setReceiptQuantity(''); setReceiptCondition(null);
+    setReceipt({ creditId, line }); setReceiptQuantity(''); setReceiptCondition(canClassifyReceipt ? null : 'inspection');
     setReceiptLocation(sale?.location_id ?? null); setReceiptEvidence(''); clearReceiptCommand(); setError('');
   }
 
@@ -190,24 +199,23 @@ export default function SaleReturnPage() {
   }
 
   if (!session?.account) return null;
-  const isOwner = session.account.role === 'owner';
   return <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
     <RefreshableScrollView onRefresh={() => refresh().catch((problem) => setError(problem instanceof Error ? problem.message : 'Could not load sale.'))} style={{ flex: 1 }} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
       <View style={styles.heading}><Pressable onPress={() => router.back()} accessibilityRole="button"><Text style={styles.link}>Back</Text></Pressable><Text style={styles.title}>Return / Refund</Text></View>
       {!sale ? <Text style={styles.muted}>{error || 'Loading sale…'}</Text> : <>
         <View style={styles.card}><Text style={styles.cardTitle}>{displayDocumentNumber(sale.invoice_number)}</Text><Text style={styles.muted}>Customer due {money(sale.due)} · Refund still owed {money(sale.refund_outstanding ?? 0)}</Text><Text style={styles.muted}>A sale credit, goods receipt and executed refund are recorded separately.</Text></View>
         {sale.status !== 'completed' ? <Text style={styles.error}>This sale is not available for a new credit.</Text> : <>
-          {isOwner && <View style={styles.card}><Text style={styles.cardTitle}>1. Issue customer credit</Text><Text style={styles.muted}>This reduces the amount owed by the customer or creates a refund owed. It does not receive goods or move money.</Text>
+          {canCredit && <View style={styles.card}><Text style={styles.cardTitle}>1. Issue customer credit</Text><Text style={styles.muted}>This reduces the amount owed by the customer or creates a refund owed. It does not receive goods or move money.</Text>
             {(sale.lines ?? []).filter((line) => Number(line.quantity) > Number(line.returned_quantity ?? 0)).map((line) => <View key={line.id} style={styles.row}><View style={styles.flex}><Text style={styles.label}>{line.name}{line.variant ? ` · ${line.variant}` : ''}</Text><Text style={styles.muted}>SKU {line.sku} · Batch {line.batch_id ?? 'None'} · Up to {Number(line.quantity) - Number(line.returned_quantity ?? 0)} {line.unit}</Text></View><TextInput style={styles.smallInput} keyboardType="decimal-pad" placeholder="Qty" placeholderTextColor={palette.muted} value={quantities[line.id] ?? ''} onChangeText={(value) => { setQuantities((old) => ({ ...old, [line.id]: value })); clearCreditCommand(); }} accessibilityLabel={`Credit quantity for ${line.name}`} /></View>)}
             {Number(sale.delivery_fee ?? 0) > 0 && <Pressable style={[styles.choice, creditDelivery && styles.selected]} onPress={() => { setCreditDelivery(!creditDelivery); clearCreditCommand(); }} accessibilityRole="checkbox" accessibilityState={{ checked: creditDelivery }}><Text style={styles.label}>Credit delivery charge {money(sale.delivery_fee ?? 0)}</Text></Pressable>}
             <TextInput style={styles.input} value={reason} onChangeText={(value) => { setReason(value); clearCreditCommand(); }} placeholder="Reason for credit" placeholderTextColor={palette.muted} accessibilityLabel="Credit reason" />
             <Pressable style={[styles.primary, busy && styles.disabled]} disabled={busy} onPress={() => void issueCredit()}><Text style={styles.primaryText}>Issue credit only</Text></Pressable>
           </View>}
-          <View style={styles.card}><Text style={styles.cardTitle}>2. Confirm goods received</Text><Text style={styles.muted}>Select the exact credited item, location and condition only after goods are physically in your custody.</Text>
+          {canReceive && <View style={styles.card}><Text style={styles.cardTitle}>2. Confirm goods received</Text><Text style={styles.muted}>Select the exact credited item, location and condition only after goods are physically in your custody.</Text>
             {(sale.returns ?? []).flatMap((credit) => credit.lines.filter((line) => line.condition === 'pending' && Number(line.quantity) > Number(line.received_quantity)).map((line) => <Pressable key={`${credit.id}-${line.id}`} style={styles.choice} onPress={() => chooseReceipt(credit.id, line)}><Text style={styles.label}>{sale.lines?.find((sold) => sold.id === line.line_id)?.name ?? 'Item'} · Unreceived {Number(line.quantity) - Number(line.received_quantity)}</Text><Text style={styles.link}>Record receipt</Text></Pressable>))}
-            {receipt && <><Text style={styles.label}>Physical receipt for credited item #{receipt.line.id}</Text><TextInput style={styles.input} keyboardType="decimal-pad" placeholder="Quantity physically received" placeholderTextColor={palette.muted} value={receiptQuantity} onChangeText={(value) => { setReceiptQuantity(value); clearReceiptCommand(); }} /><Text style={styles.label}>Received at</Text><View style={styles.choices}>{locations.map((location) => <Pressable key={location.id} style={[styles.choice, receiptLocation === location.id && styles.selected]} onPress={() => { setReceiptLocation(location.id); clearReceiptCommand(); }}><Text style={styles.label}>{location.name}</Text></Pressable>)}</View><Text style={styles.label}>Condition</Text><View style={styles.choices}>{(['sellable', 'damaged', 'inspection'] as const).map((condition) => <Pressable key={condition} style={[styles.choice, receiptCondition === condition && styles.selected]} onPress={() => { setReceiptCondition(condition); clearReceiptCommand(); }}><Text style={styles.label}>{condition === 'sellable' ? 'Sellable' : condition === 'damaged' ? 'Damaged / write off' : 'Awaiting inspection'}</Text></Pressable>)}</View><TextInput style={styles.input} placeholder="Receipt evidence reference" placeholderTextColor={palette.muted} value={receiptEvidence} onChangeText={(value) => { setReceiptEvidence(value); clearReceiptCommand(); }} /><Pressable style={[styles.primary, busy && styles.disabled]} disabled={busy} onPress={() => void confirmReceipt()}><Text style={styles.primaryText}>Confirm goods physically received</Text></Pressable></>}
-          </View>
-          {isOwner && <View style={styles.card}>
+            {receipt && <><Text style={styles.label}>Physical receipt for credited item #{receipt.line.id}</Text><TextInput style={styles.input} keyboardType="decimal-pad" placeholder="Quantity physically received" placeholderTextColor={palette.muted} value={receiptQuantity} onChangeText={(value) => { setReceiptQuantity(value); clearReceiptCommand(); }} /><Text style={styles.label}>Received at</Text><View style={styles.choices}>{locations.map((location) => <Pressable key={location.id} style={[styles.choice, receiptLocation === location.id && styles.selected]} onPress={() => { setReceiptLocation(location.id); clearReceiptCommand(); }}><Text style={styles.label}>{location.name}</Text></Pressable>)}</View><Text style={styles.label}>Condition</Text><View style={styles.choices}>{(['sellable', 'damaged', 'inspection'] as const).filter(condition => canClassifyReceipt || condition === 'inspection').map((condition) => <Pressable key={condition} style={[styles.choice, receiptCondition === condition && styles.selected]} onPress={() => { setReceiptCondition(condition); clearReceiptCommand(); }}><Text style={styles.label}>{condition === 'sellable' ? 'Sellable' : condition === 'damaged' ? 'Damaged / write off' : 'Awaiting inspection'}</Text></Pressable>)}</View><TextInput style={styles.input} placeholder="Receipt evidence reference" placeholderTextColor={palette.muted} value={receiptEvidence} onChangeText={(value) => { setReceiptEvidence(value); clearReceiptCommand(); }} /><Pressable style={[styles.primary, busy && styles.disabled]} disabled={busy} onPress={() => void confirmReceipt()}><Text style={styles.primaryText}>Confirm goods physically received</Text></Pressable></>}
+          </View>}
+          {canDecide && <View style={styles.card}>
             <Text style={styles.cardTitle}>3. Finish inspection</Text>
             <Text style={styles.muted}>Goods awaiting inspection remain outside sellable stock and carry no new inventory value. Decide after checking the physical goods.</Text>
             {(sale.returns ?? []).flatMap((credit) => credit.lines.flatMap((line) => line.receipts.filter((item) => item.status === 'inspection').map((item) =>
@@ -238,7 +246,7 @@ export default function SaleReturnPage() {
                 onPress={() => void confirmDecision()}><Text style={styles.primaryText}>Confirm inspection decision</Text></Pressable>
             </>}
           </View>}
-          {isOwner && <View style={styles.card}><Text style={styles.cardTitle}>4. Record executed refund</Text><Text style={styles.muted}>Record money out only after the customer refund has actually been completed.</Text>
+          {canRefund && <View style={styles.card}><Text style={styles.cardTitle}>4. Record executed refund</Text><Text style={styles.muted}>Record money out only after the customer refund has actually been completed.</Text>
             {(sale.returns ?? []).filter((credit) => Number(credit.refund_outstanding) > 0).map((credit) => <Pressable key={credit.id} style={styles.choice} onPress={() => chooseRefund(credit.id, credit.refund_outstanding)}><Text style={styles.label}>Credit {money(credit.amount)} · Refund owed {money(credit.refund_outstanding)}</Text><Text style={styles.link}>Record refund</Text></Pressable>)}
             {refundId && <><TextInput style={styles.input} keyboardType="decimal-pad" placeholder="Amount actually refunded" placeholderTextColor={palette.muted} value={refundAmount} onChangeText={(value) => { setRefundAmount(value); clearRefundCommand(); }} /><Text style={styles.label}>Paid from account</Text><View style={styles.choices}>{accounts.map((account) => <Pressable key={account.id} style={[styles.choice, refundAccount === account.id && styles.selected]} onPress={() => { setRefundAccount(account.id); clearRefundCommand(); }}><Text style={styles.label}>{account.name}</Text></Pressable>)}</View><TextInput style={styles.input} placeholder="Executed refund reference" placeholderTextColor={palette.muted} value={refundEvidence} onChangeText={(value) => { setRefundEvidence(value); clearRefundCommand(); }} /><Pressable style={[styles.primary, busy && styles.disabled]} disabled={busy} onPress={() => void confirmRefund()}><Text style={styles.primaryText}>Confirm refund executed</Text></Pressable></>}
           </View>}

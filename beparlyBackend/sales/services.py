@@ -3,7 +3,10 @@ import hashlib
 import json
 from uuid import uuid4
 
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
+from accounts.models import BusinessMember
+from accounts.team_policy import SALES_CHECKOUT_PAYMENT, SALES_DISCOUNT, SALES_POST, SALES_PRICE_OVERRIDE, allows
 from django.utils.dateparse import parse_date
 
 from accounting.models import Contact, IncomeCategory, JournalEntry, LedgerAccount, MoneyAccount, MoneyTransaction
@@ -32,6 +35,10 @@ def sale_request_hash(data):
 def create_sale(business, actor, command_id, data, *, quotation=None):
     with transaction.atomic():
         Business.objects.select_for_update().get(pk=business.pk)
+        member = BusinessMember.objects.select_related('team_role').filter(
+            business=business, user=actor, is_active=True,
+        ).first()
+        controlled_checkout = bool(member and member.role != BusinessMember.OWNER and allows(member, SALES_POST))
         request_hash = sale_request_hash(data)
         prior = Sale.objects.filter(business=business, command_id=command_id).first()
         if prior:
@@ -75,6 +82,8 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
             raise SaleError('Add at least one product to the sale.')
         money = None
         paid = amount(data.get('paid', '0'), positive=False)
+        if paid and controlled_checkout and not allows(member, SALES_CHECKOUT_PAYMENT):
+            raise PermissionDenied('Your role cannot collect payment at checkout.')
         if paid:
             money = MoneyAccount.objects.filter(business=business, pk=data.get('account_id'), is_active=True).select_related('ledger_account').first()
             if not money:
@@ -104,11 +113,12 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
                 price = quoted.unit_price
             if price is None:
                 raise SaleError(f'Add a {tier} price for {product.name}.')
-            price = amount(item.get('unit_price', quoted.unit_price) if quoted else price)
-            if quoted and price != quoted.unit_price:
-                from accounts.models import BusinessMember
-                if not BusinessMember.objects.filter(business=business, user=actor, role=BusinessMember.OWNER).exists():
-                    raise SaleError('Only the owner may revise a quoted price at checkout.')
+            default_price = amount(quoted.unit_price if quoted else price)
+            price = amount(item.get('unit_price', default_price))
+            if price != default_price and not (member and allows(member, SALES_PRICE_OVERRIDE)):
+                if quoted:
+                    raise SaleError('Your role cannot revise a quoted price at checkout.')
+                raise PermissionDenied('Your role cannot override a sales price.')
             batch = StockBatch.objects.filter(product=product, variant=variant, pk=item.get('batch_id')).first() if item.get('batch_id') else None
             validate_batch(variant, batch)
             if batch and variant.tracking_mode == 'expiry' and batch.expires_on and batch.expires_on < business_today(business):
@@ -118,6 +128,8 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
             prepared.append((product, variant, batch, quantity, base, factor, unit_name, price, line_total))
         raw_discount = data.get('discount', '0')
         discount = amount(raw_discount, positive=False)
+        if discount and controlled_checkout and not allows(member, SALES_DISCOUNT):
+            raise PermissionDenied('Your role cannot apply a sales discount.')
         if data.get('discount_type') == 'percent':
             if discount > 100:
                 raise SaleError('Discount percentage cannot exceed 100%.')

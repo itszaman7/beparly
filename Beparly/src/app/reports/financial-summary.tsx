@@ -8,6 +8,7 @@ import { AppSymbol } from '@/components/app-symbol';
 import { AppText as Text } from '@/components/app-text';
 import { formatBdt } from '@/features/products/product-rules';
 import { useAuth } from '@/features/auth/auth-context';
+import { canReadReport } from '@/features/reports/access';
 import { businessToday, periodStart } from '@/features/reports/dates';
 import { releaseWebFocus } from '@/features/reports/web-focus';
 import { api, type FinancialAmounts, type FinancialSummary } from '@/services/api';
@@ -54,13 +55,13 @@ export default function FinancialSummaryScreen() {
   const detailError = detailResponse?.key === detailKey ? detailResponse.error : '';
 
   useEffect(() => {
-    if (!session?.token || !businessId || session.account?.role !== 'owner' || dateError) return;
+    if (!session?.token || !businessId || !canReadReport(session?.account, 'financial-summary') || dateError) return;
     let active = true;
     void api.financialSummary(session.token, businessId, start, end, group).then((result) => {
       if (active) setResponse({ key: requestKey, summary: result, error: '' });
     }).catch((problem: Error) => { if (active) setResponse({ key: requestKey, summary: null, error: problem.message }); });
     return () => { active = false; };
-  }, [session?.token, session?.account?.role, businessId, start, end, group, dateError, requestKey]);
+  }, [session?.token, session?.account, businessId, start, end, group, dateError, requestKey]);
 
   useEffect(() => {
     if (!session?.token || !businessId || !selectedRow || dateError) return;
@@ -87,10 +88,10 @@ export default function FinancialSummaryScreen() {
     }
     setPicker(null);
   }
-  if (session?.account?.role !== 'owner') return null;
+  if (!canReadReport(session?.account, 'financial-summary')) return null;
   return <SafeAreaView style={styles.safe}><ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={retry > 0 && loading && !dateError} onRefresh={() => { setRetry((value) => value + 1); setDetailRetry((value) => value + 1); }} />}>
     <View style={styles.heading}><Pressable onPress={() => { releaseWebFocus(); router.back(); }} accessibilityRole="button" accessibilityLabel="Back to reports" style={styles.back}><AppSymbol name="back" size={20} color="#15211F" /></Pressable><View style={{ flex: 1 }}><Text style={styles.eyebrow}>REPORTS</Text><Text style={styles.title}>Financial Summary</Text></View></View>
-    <Text style={styles.intro}>Posted income and costs for {session.account.business.name}. Payments against old dues are excluded.</Text>
+    <Text style={styles.intro}>Posted income and costs for {session?.account?.business.name}. Payments against old dues are excluded.</Text>
     <View style={styles.viewSection}>
       <Text style={styles.controlLabel}>VIEW BY</Text>
       <View style={styles.viewOptions}>

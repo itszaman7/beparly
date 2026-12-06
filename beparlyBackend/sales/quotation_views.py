@@ -5,14 +5,31 @@ from django.http import HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
 from accounting.services import AccountingError, command_uuid
-from accounts.views import body, error
+from django.core.exceptions import PermissionDenied
+
+from accounts.models import BusinessMember
+from accounts.team_policy import allows, uses_legacy_access
+from accounts.views import body, current_member, current_session, error
 from stockkeeper.services import StockError
 
 from .models import Quotation, QuotationSaleDraft
 from .quotations import (QuotationConflict, QuotationError, change_status, complete_draft, convert,
                          duplicate, issue, save_draft, serialize)
-from .services import SaleError, serialize_sale
-from .views import member_for
+from .views import history_record, member_for
+
+
+def quotation_access(request, business_id, *permissions):
+    session = current_session(request)
+    if not session:
+        return None, None, error('unauthorized', 'Please sign in.', 401)
+    member = current_member(session, business_id)
+    if not member:
+        return None, None, error('not_found', 'Business not found.', 404)
+    if member.role == BusinessMember.OWNER or all(permission and allows(member, permission) for permission in permissions):
+        return member, session, None
+    if member.can_post_stock and uses_legacy_access(member):
+        return member, session, None
+    return None, None, error('forbidden', 'Your role cannot perform this quotation action.', 403)
 
 
 def _failure(exc):
@@ -30,7 +47,8 @@ def _quote(business, quote_id):
 def quotations(request, business_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
-    member, session, problem = member_for(request, business_id)
+    member, session, problem = quotation_access(request, business_id,
+        'quotations.view' if request.method == 'GET' else 'quotations.draft')
     if problem:
         return problem
     if request.method == 'GET':
@@ -56,7 +74,8 @@ def quotations(request, business_id):
 def quotation_detail(request, business_id, quote_id):
     if request.method not in ('GET', 'PATCH'):
         return error('method_not_allowed', 'Use GET or PATCH.', 405)
-    member, session, problem = member_for(request, business_id)
+    member, session, problem = quotation_access(request, business_id,
+        'quotations.view' if request.method == 'GET' else 'quotations.draft')
     if problem:
         return problem
     quote = _quote(member.business, quote_id)
@@ -76,7 +95,9 @@ def quotation_detail(request, business_id, quote_id):
 def quotation_action(request, business_id, quote_id, action):
     if request.method != 'POST':
         return error('method_not_allowed', 'Use POST.', 405)
-    member, session, problem = member_for(request, business_id)
+    if action not in ('issue', 'status', 'duplicate', 'convert'):
+        return error('not_found', 'Action not found.', 404)
+    member, session, problem = quotation_access(request, business_id, f'quotations.{action}')
     if problem:
         return problem
     if not _quote(member.business, quote_id):
@@ -104,7 +125,10 @@ def quotation_action(request, business_id, quote_id, action):
 def quotation_checkout(request, business_id, draft_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
-    member, session, problem = member_for(request, business_id)
+    member, session, problem = quotation_access(request, business_id, 'quotations.convert')
+    if problem:
+        return problem
+    member, session, problem = member_for(request, business_id, checkout=True)
     if problem:
         return problem
     draft = QuotationSaleDraft.objects.filter(business=member.business, pk=draft_id).first()
@@ -115,7 +139,9 @@ def quotation_checkout(request, business_id, draft_id):
     try:
         sale = complete_draft(member.business, session.user, command_uuid(request.headers.get('X-Command-ID')),
                               draft_id, body(request))
-        return JsonResponse({'sale': serialize_sale(sale, include_lines=True)}, status=201)
+        return JsonResponse({'sale': history_record(sale, member)}, status=201)
+    except PermissionDenied as exc:
+        return error('forbidden', str(exc), 403)
     except (ValueError, StockError, AccountingError, IntegrityError, ObjectDoesNotExist, ValidationError) as exc:
         return _failure(exc)
 
@@ -123,7 +149,8 @@ def quotation_checkout(request, business_id, draft_id):
 def quotation_document(request, business_id, quote_id, size):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
-    member, session, problem = member_for(request, business_id)
+    output = {'print': 'quotations.print', 'share': 'quotations.share'}.get(request.GET.get('output'))
+    member, session, problem = quotation_access(request, business_id, 'quotations.view', output)
     if problem:
         return problem
     quote = _quote(member.business, quote_id)

@@ -297,7 +297,14 @@ def inventory(request, business, name, start, end, cutoff, location):
 def report(request, business_id, name):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
-    member, problem = owner(request, business_id)
+    permission = 'reports.financial'
+    if name in {'daily-sales', 'stock-sold', 'best-sellers'}:
+        permission = 'reports.sales'
+    elif name == 'current-stock':
+        permission = 'reports.stock'
+    elif name == 'purchase-summary':
+        permission = 'reports.purchases'
+    member, problem = owner(request, business_id, permission)
     if problem:
         return problem
     if name not in ACTIVITY | INVENTORY | STATEMENTS:

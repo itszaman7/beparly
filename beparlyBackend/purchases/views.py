@@ -23,14 +23,19 @@ from .services import (PurchaseError, cancel_purchase, complete_purchase, create
                        save_draft, supplier_data, supplier_operation, update_supplier)
 
 
-def access(request, business_id):
+from accounts.team_policy import MONEY_BALANCES, PURCHASE_PERMISSIONS, PURCHASE_VIEW, allows, uses_grants, uses_legacy_access
+
+
+def access(request, business_id, *permissions):
     session = current_session(request)
     if not session:
         return None, None, error('unauthorized', 'Please sign in.', 401)
     member = current_member(session, business_id)
     if not member:
         return None, None, error('not_found', 'Business not found.', 404)
-    if member.role != BusinessMember.OWNER and not member.can_manage_purchases:
+    if permissions and any(allows(member, permission) for permission in permissions):
+        return member, session, None
+    if member.role != BusinessMember.OWNER and (not member.can_manage_purchases or not uses_legacy_access(member)):
         return None, None, error('forbidden', 'You cannot manage purchases.', 403)
     return member, session, None
 
@@ -58,14 +63,15 @@ def page(rows, number, size=25):
 def payment_accounts(request, business_id):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
-    member, _, problem = access(request, business_id)
+    member, _, problem = access(request, business_id, 'purchases.complete', 'purchases.payment')
     if problem:
         return problem
     rows = MoneyAccount.objects.filter(business=member.business, is_active=True,
                                        ledger_account__is_active=True).select_related('ledger_account').order_by('-is_default', 'name', 'id')
     return JsonResponse({'accounts': [{'id': str(item.pk), 'name': item.name, 'kind': item.kind,
         'masked_reference': item.masked_reference, 'is_default': item.is_default, 'is_active': True,
-        'balance': str(balance(item.ledger_account))}
+        **({'balance': str(balance(item.ledger_account))}
+           if allows(member, MONEY_BALANCES) or not uses_grants(member, PURCHASE_PERMISSIONS) else {})}
         for item in rows]})
 
 
@@ -73,7 +79,7 @@ def payment_accounts(request, business_id):
 def suppliers(request, business_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
-    member, session, problem = access(request, business_id)
+    member, session, problem = access(request, business_id, 'purchases.suppliers_view' if request.method == 'GET' else 'purchases.suppliers_edit')
     if problem:
         return problem
     try:
@@ -96,7 +102,7 @@ def suppliers(request, business_id):
 def supplier_detail(request, business_id, supplier_id):
     if request.method not in ('GET', 'PATCH'):
         return error('method_not_allowed', 'Use GET or PATCH.', 405)
-    member, session, problem = access(request, business_id)
+    member, session, problem = access(request, business_id, 'purchases.suppliers_view' if request.method == 'GET' else 'purchases.suppliers_edit')
     if problem:
         return problem
     supplier = Contact.objects.select_related('payable_account').filter(business=member.business, pk=supplier_id, is_supplier=True).first()
@@ -119,7 +125,7 @@ def supplier_detail(request, business_id, supplier_id):
 def supplier_image(request, business_id, supplier_id):
     if request.method not in ('POST', 'DELETE'):
         return error('method_not_allowed', 'Use POST or DELETE.', 405)
-    member, session, problem = access(request, business_id)
+    member, session, problem = access(request, business_id, 'purchases.suppliers_edit')
     if problem:
         return problem
     supplier = Contact.objects.filter(business=member.business, pk=supplier_id, is_supplier=True).first()
@@ -174,7 +180,7 @@ def supplier_image(request, business_id, supplier_id):
 def supplier_operations(request, business_id, supplier_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
-    member, session, problem = access(request, business_id)
+    member, session, problem = access(request, business_id, 'purchases.payment')
     if problem:
         return problem
     supplier = Contact.objects.filter(business=member.business, pk=supplier_id, is_supplier=True).first()
@@ -212,7 +218,7 @@ def supplier_operations(request, business_id, supplier_id):
 def purchases(request, business_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
-    member, session, problem = access(request, business_id)
+    member, session, problem = access(request, business_id, PURCHASE_VIEW if request.method == 'GET' else 'purchases.draft')
     if problem:
         return problem
     try:
@@ -235,7 +241,7 @@ def purchases(request, business_id):
 def purchase_detail(request, business_id, purchase_id):
     if request.method not in ('GET', 'PATCH'):
         return error('method_not_allowed', 'Use GET or PATCH.', 405)
-    member, session, problem = access(request, business_id)
+    member, session, problem = access(request, business_id, PURCHASE_VIEW if request.method == 'GET' else 'purchases.draft')
     if problem:
         return problem
     purchase = Purchase.objects.filter(business=member.business, pk=purchase_id).select_related('supplier', 'location').first()
@@ -257,7 +263,7 @@ def purchase_detail(request, business_id, purchase_id):
 def purchase_complete(request, business_id, purchase_id):
     if request.method != 'POST':
         return error('method_not_allowed', 'Use POST.', 405)
-    member, session, problem = access(request, business_id)
+    member, session, problem = access(request, business_id, 'purchases.complete')
     if problem:
         return problem
     purchase = Purchase.objects.filter(business=member.business, pk=purchase_id).first()
@@ -265,9 +271,14 @@ def purchase_complete(request, business_id, purchase_id):
         return error('not_found', 'Purchase not found.', 404)
     try:
         data = body(request)
+        from accounting.services import amount
+
+        paid = amount(data.get('paid', '0'), positive=False)
+        if paid and uses_grants(member, PURCHASE_PERMISSIONS) and not allows(member, 'purchases.payment'):
+            return error('forbidden', 'Your role cannot pay a supplier.', 403)
         account = MoneyAccount.objects.filter(business=member.business, pk=data.get('account_id'), is_active=True).first() if data.get('account_id') else None
         purchase = complete_purchase(purchase, session.user,
-            command_uuid(request.headers.get('X-Command-ID')), data.get('paid', '0'), account,
+            command_uuid(request.headers.get('X-Command-ID')), paid, account,
             parse_date(data.get('due_date')) if data.get('due_date') else None)
         return JsonResponse({'purchase': purchase_data(purchase, True)})
     except (ValueError, StockError, AccountingError, ValidationError) as exc:
@@ -280,7 +291,7 @@ def purchase_complete(request, business_id, purchase_id):
 def purchase_cancel(request, business_id, purchase_id):
     if request.method != 'POST':
         return error('method_not_allowed', 'Use POST.', 405)
-    member, session, problem = access(request, business_id)
+    member, session, problem = access(request, business_id, 'purchases.cancel')
     if problem:
         return problem
     purchase = Purchase.objects.filter(business=member.business, pk=purchase_id).first()

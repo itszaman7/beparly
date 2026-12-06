@@ -1,6 +1,4 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { File, Paths } from 'expo-file-system';
-import { fetch as expoFetch } from 'expo/fetch';
 import * as Print from 'expo-print';
 import { createElement, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
@@ -8,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppText as Text } from '@/components/app-text';
 import { useAuth } from '@/features/auth/auth-context';
 import { shareLocalFile } from '@/features/documents/share-local-file';
+import { getAuthorizedPdf } from '@/features/documents/authorized-pdf';
 import { api } from '@/services/api';
 
 export default function SaleDocument() {
@@ -16,10 +15,18 @@ export default function SaleDocument() {
   const format = kind === 'summary' ? 'summary' : kind === 'receipt' ? 'receipt' : kind === 'label' ? 'label' : kind === 'challan' ? 'challan' : 'invoice';
   const batchIds = useMemo(() => batch?.split(',').filter(Boolean) ?? [], [batch]);
   const batchType = entity === 'purchase' ? 'purchase' : 'sale';
+  const grants = session?.account?.permissions ?? [];
+  const moduleName = batchType === 'sale' ? 'sales' : 'purchases';
+  const controlled = session?.account?.role !== 'owner'
+    && session?.account?.uses_legacy_access === false;
+  const canPrint = !controlled || grants.includes(`${moduleName}.print`);
+  const canShare = !controlled || grants.includes(`${moduleName}.share`);
+  const output = controlled ? canPrint ? 'print' : 'share' : undefined;
   const businessId = session?.account?.business.id;
   const [paper, setPaper] = useState<'A4' | 'A5' | '58mm' | '80mm'>(format === 'receipt' ? '80mm' : 'A4');
-  const documentKey = `${businessId}:${id}:${format}:${paper}:${batch ?? ''}:${batchType}`;
-  const [loaded, setLoaded] = useState({ key: '', uri: '' });
+  const revision = session?.account?.permission_revision;
+  const documentKey = `${session?.user.id}:${businessId}:${revision}:${id}:${format}:${paper}:${batch ?? ''}:${batchType}`;
+  const [loaded, setLoaded] = useState({ key: '', uri: '', offline: false });
   const [issue, setIssue] = useState({ key: '', message: '' });
   const [busy, setBusy] = useState(false);
   const webBlob = useRef<Blob | null>(null);
@@ -40,8 +47,8 @@ export default function SaleDocument() {
     let cancelled = false;
     let objectUrl = '';
     webBlob.current = null;
-    const url = batchIds.length ? api.batchDocumentUrl(businessId, batchType, format === 'summary' ? 'summary' : format === 'label' ? 'label' : format === 'challan' ? 'challan' : 'invoice', batchIds)
-      : api.documentUrl(businessId, id, format === 'summary' ? 'invoice' : format, format === 'receipt' || format === 'invoice' || format === 'challan' ? paper : undefined);
+    const url = batchIds.length ? api.batchDocumentUrl(businessId, batchType, format === 'summary' ? 'summary' : format === 'label' ? 'label' : format === 'challan' ? 'challan' : 'invoice', batchIds, output)
+      : api.documentUrl(businessId, id, format === 'summary' ? 'invoice' : format, format === 'receipt' || format === 'invoice' || format === 'challan' ? paper : undefined, output);
     if (Platform.OS === 'web') {
       void fetch(url, { headers: { Authorization: `Bearer ${session.token}` } })
         .then(async (response) => {
@@ -52,18 +59,14 @@ export default function SaleDocument() {
           if (cancelled) return;
           webBlob.current = blob;
           objectUrl = URL.createObjectURL(blob);
-          setLoaded({ key: documentKey, uri: objectUrl });
+          setLoaded({ key: documentKey, uri: objectUrl, offline: false });
         })
         .catch((problem) => { if (!cancelled) setIssue({ key: documentKey, message: problem instanceof Error ? problem.message : 'Could not load document.' }); });
     } else {
-      const file = new File(Paths.cache, `${id}-${format}-${Date.now()}.pdf`);
-      void (batchIds.length ? expoFetch(url, { headers: { Authorization: `Bearer ${session.token}` } })
-        .then(async (response) => {
-          if (!response.ok) { const result = await response.json().catch(() => null); throw new Error(result?.error?.message ?? 'Could not load document.'); }
-          await file.write(await response.bytes());
-          return file;
-        }) : File.downloadFileAsync(url, file, { headers: { Authorization: `Bearer ${session.token}` } }))
-        .then((downloaded) => { if (!cancelled) setLoaded({ key: documentKey, uri: downloaded.uri }); })
+      const scope = revision && canPrint && !batchIds.length && /^[a-f0-9-]{36}$/i.test(id)
+        ? { user: session.user.id, business: businessId, revision, key: `sale-${id}-${format}-${paper}` } : undefined;
+      void getAuthorizedPdf(url, session.token, scope)
+        .then((downloaded) => { if (!cancelled) setLoaded({ key: documentKey, ...downloaded }); })
         .catch((problem) => { if (!cancelled) setIssue({ key: documentKey, message: problem instanceof Error ? problem.message : 'Could not load document.' }); });
     }
     return () => {
@@ -71,10 +74,10 @@ export default function SaleDocument() {
       webBlob.current = null;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [session, businessId, id, format, paper, documentKey, batchType, batchIds]);
+  }, [session, businessId, id, format, paper, documentKey, batchType, batchIds, output, canPrint, revision]);
 
   function downloadWeb() {
-    if (!source) return;
+    if (!source || !canShare || loaded.offline) return;
     const link = document.createElement('a');
     link.href = source;
     link.download = `${format}-${id}.pdf`;
@@ -84,7 +87,7 @@ export default function SaleDocument() {
   }
 
   async function share() {
-    if (!source || busy) return;
+    if (!source || busy || !canShare || loaded.offline) return;
     setBusy(true);
     setIssue({ key: documentKey, message: '' });
     try {
@@ -108,7 +111,7 @@ export default function SaleDocument() {
   }
 
   async function print() {
-    if (!source || busy) return;
+    if (!source || busy || !canPrint) return;
     setIssue({ key: documentKey, message: '' });
     if (Platform.OS === 'web') {
       const pdfWindow = window.open(source, '_blank');
@@ -141,10 +144,11 @@ export default function SaleDocument() {
       ? <View style={styles.preview}>{createElement('iframe', { title: 'Printable document', src: source, style: { width: '100%', height: '100%', border: 0 } })}</View>
       : <View style={styles.ready}><Text style={styles.readyTitle}>PDF ready</Text><Text style={styles.muted}>Share or print the finalized {format}.</Text></View>
       : !error ? <Text style={styles.muted}>Generating document…</Text> : null}
+    {source && loaded.offline && <Text style={styles.muted}>Saved copy. Reconnect to share or check for updates.</Text>}
     {source ? <View style={styles.actions}>
-      <Pressable style={styles.primary} disabled={busy} onPress={() => void share()}><Text style={styles.primaryText}>{Platform.OS === 'web' ? 'Share / download PDF' : 'Share PDF'}</Text></Pressable>
-      {Platform.OS === 'web' ? <Pressable style={styles.secondary} onPress={downloadWeb}><Text style={styles.secondaryText}>Download</Text></Pressable> : null}
-      <Pressable style={styles.secondary} disabled={busy} onPress={() => void print()}><Text style={styles.secondaryText}>{Platform.OS === 'web' ? 'Open PDF to print' : 'Print PDF'}</Text></Pressable>
+      {canShare && !loaded.offline && <Pressable style={styles.primary} disabled={busy} onPress={() => void share()}><Text style={styles.primaryText}>{Platform.OS === 'web' ? 'Share / download PDF' : 'Share PDF'}</Text></Pressable>}
+      {canShare && Platform.OS === 'web' ? <Pressable style={styles.secondary} onPress={downloadWeb}><Text style={styles.secondaryText}>Download</Text></Pressable> : null}
+      {canPrint && <Pressable style={styles.secondary} disabled={busy} onPress={() => void print()}><Text style={styles.secondaryText}>{Platform.OS === 'web' ? 'Open PDF to print' : 'Print PDF'}</Text></Pressable>}
     </View> : null}
   </View></SafeAreaView>;
 }

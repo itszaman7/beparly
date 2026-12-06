@@ -27,7 +27,7 @@ def serialized(amounts):
 def financial_summary(request, business_id):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
-    member, problem = owner(request, business_id)
+    member, problem = owner(request, business_id, 'reports.financial')
     if problem:
         return problem
     group_by = request.GET.get('group_by', 'day')

@@ -57,7 +57,9 @@ def due_amount(document, cutoff, kind):
 def due_report(request, business_id, kind):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
-    member, problem = owner(request, business_id)
+    member, problem = owner(request, business_id, {
+        'customer': 'dues.customer_view', 'supplier': 'dues.supplier_view',
+    }.get(kind))
     if problem:
         return problem
     try:
@@ -122,7 +124,9 @@ def due_report(request, business_id, kind):
 def reschedule(request, business_id, kind, document_id):
     if request.method != 'POST':
         return error('method_not_allowed', 'Use POST.', 405)
-    member, problem = owner(request, business_id)
+    member, problem = owner(request, business_id, {
+        'sale': 'dues.customer_reschedule', 'purchase': 'dues.supplier_reschedule',
+    }.get(kind))
     if problem:
         return problem
     model = Sale if kind == 'sale' else Purchase if kind == 'purchase' else None

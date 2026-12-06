@@ -10,7 +10,7 @@ from django.db import IntegrityError, transaction
 from django.http import FileResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
-from accounts.models import Business, BusinessMember
+from accounts.models import Business
 from accounts.views import current_member, current_session, error
 from purchases.models import Purchase
 
@@ -29,18 +29,23 @@ def storage():
 
 
 def authorized_target(request, business_id, kind, target_id):
+    from accounts.team_policy import MONEY_HISTORY, PURCHASE_VIEW, allows, uses_legacy_access
+
     session = current_session(request)
     if not session:
         return None, None, error('unauthorized', 'Please sign in.', 401)
     member = current_member(session, business_id)
     if not member:
         return None, None, error('not_found', 'Record not found.', 404)
+    custom = not uses_legacy_access(member)
+    if custom and not allows(member, 'attachments.upload' if request.method == 'POST' else 'attachments.view'):
+        return None, None, error('forbidden', 'Your role cannot access these attachments.', 403)
     if kind == 'expense':
-        if member.role != BusinessMember.OWNER:
+        if not allows(member, MONEY_HISTORY):
             return None, None, error('forbidden', 'Only the owner can manage expenses.', 403)
         target = MoneyTransaction.objects.filter(business_id=business_id, pk=target_id, kind='expense').first()
     elif kind == 'purchase':
-        if member.role != BusinessMember.OWNER and not member.can_manage_purchases:
+        if not allows(member, PURCHASE_VIEW) and (custom or not member.can_manage_purchases):
             return None, None, error('forbidden', 'You cannot manage purchases.', 403)
         target = Purchase.objects.filter(business_id=business_id, pk=target_id).first()
     else:

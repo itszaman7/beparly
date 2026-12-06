@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 
 import { Account, api, ApiError, AuthResult, BusinessProfile } from '@/services/api';
 import { sessionStorage } from './session-storage';
@@ -8,6 +9,7 @@ type AuthState = {
   token: string;
   user: Account['user'];
   businesses: BusinessProfile[];
+  authorizationExpiresAt?: string;
   account: Account | null;
 } | null;
 
@@ -30,11 +32,15 @@ function newSession(result: AuthResult, preferredBusinessId?: number | null): No
     token: result.token,
     user: result.user,
     businesses: result.businesses,
+    authorizationExpiresAt: result.authorization_expires_at,
     account: business ? {
       user: result.user,
       business: { id: business.id, name: business.name, show_currency_symbol: business.show_currency_symbol ?? true, timezone: business.timezone },
       role: business.role,
       can_manage_purchases: business.can_manage_purchases,
+      permissions: business.permissions,
+      uses_legacy_access: business.uses_legacy_access,
+      permission_revision: business.permission_revision,
     } : null,
   };
 }
@@ -50,17 +56,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const generation = ++restoreGeneration.current;
     setRestoring(true);
     setRestoreError(null);
+    let token = '';
     try {
-      const token = await sessionStorage.token();
+      token = await sessionStorage.token() ?? '';
       if (!token) return;
       const [result, businessId] = await Promise.all([api.me(token), sessionStorage.businessId()]);
       if (generation !== restoreGeneration.current) return;
       setSession(newSession({ ...result, token }, businessId));
+      void sessionStorage.saveAuthorization({ ...result, token }).catch(() => {});
     } catch (error) {
       if (generation !== restoreGeneration.current) return;
       if (error instanceof ApiError && error.status === 401) {
         await sessionStorage.clear();
         setSession(null);
+      } else if (token && error instanceof ApiError && error.status === 0) {
+        const cached = await sessionStorage.authorization(token).catch(() => null);
+        const businessId = await sessionStorage.businessId();
+        if (generation !== restoreGeneration.current) return;
+        if (cached) setSession(newSession(cached, businessId));
+        else {
+          setSession(null);
+          setRestoreError('Connect to the internet to verify your business access.');
+        }
       } else {
         setRestoreError(error instanceof Error ? error.message : 'Could not restore your session.');
       }
@@ -81,7 +98,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setRestoring(false);
     setRestoreError(null);
     setSession(newSession(result));
+    void sessionStorage.saveAuthorization(result).catch(() => {});
   }, []);
+
+  const token = session?.token;
+  const lease = session?.authorizationExpiresAt;
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    const refresh = async () => {
+      if (AppState.currentState !== 'active') return;
+      try {
+        const result = { ...await api.me(token), token };
+        if (!active) return;
+        setSession(current => current?.token === token ? newSession(result, current.account?.business.id) : current);
+        void sessionStorage.saveAuthorization(result).catch(() => {});
+      } catch (cause) {
+        if (!active) return;
+        if (cause instanceof ApiError && cause.status === 401) {
+          setSession(current => current?.token === token ? null : current);
+          await sessionStorage.clear();
+        }
+      }
+    };
+    const interval = setInterval(() => void refresh(), 120_000);
+    const subscription = AppState.addEventListener('change', state => { if (state === 'active') void refresh(); });
+    return () => { active = false; clearInterval(interval); subscription.remove(); };
+  }, [token]);
+
+  useEffect(() => {
+    if (!token || !lease) return;
+    const expires = Date.parse(lease);
+    if (!Number.isFinite(expires)) return;
+    const timer = setTimeout(() => {
+      setSession(current => current?.token === token && current.authorizationExpiresAt === lease ? null : current);
+      void retryRestore();
+    }, Math.max(0, expires - Date.now()));
+    return () => clearTimeout(timer);
+  }, [token, lease, retryRestore]);
 
   const value = useMemo<AuthContextValue>(() => ({
     session,
@@ -91,6 +145,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async refreshBusinesses(preferredBusinessId) {
       if (!session) return;
       const result = await api.me(session.token);
+      void sessionStorage.saveAuthorization({ ...result, token: session.token }).catch(() => {});
       setSession((current) => current?.token === session.token
         ? newSession({ ...result, token: current.token }, preferredBusinessId ?? current.account?.business.id)
         : current);
@@ -109,6 +164,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         business: { id: business.id, name: business.name, show_currency_symbol: business.show_currency_symbol ?? true, timezone: business.timezone },
         role: business.role,
         can_manage_purchases: business.can_manage_purchases,
+        permissions: business.permissions,
+        uses_legacy_access: business.uses_legacy_access,
+        permission_revision: business.permission_revision,
       } });
       void sessionStorage.saveBusinessId(businessId);
     },

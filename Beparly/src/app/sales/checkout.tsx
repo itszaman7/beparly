@@ -27,6 +27,11 @@ const salePrice = ({ product, variant, retailPrice, wholesalePrice }: CatalogIte
 export default function NewSale() {
   const keyboardVisible = useKeyboardVisible();
   const { session } = useAuth();
+  const grants = session?.account?.permissions ?? [];
+  const permissionedCheckout = session?.account?.role === 'employee' && grants.includes('sales.post');
+  const canTakePayment = !permissionedCheckout || grants.includes('sales.checkout_payment');
+  const canDiscount = !permissionedCheckout || grants.includes('sales.discount');
+  const canOverridePrice = session?.account?.role === 'owner' || grants.includes('sales.price_override');
   const params = useLocalSearchParams<{ mode?: string; scan?: string; camera?: string }>();
   const mode = params.mode === 'manual' ? 'manual' : 'quick';
   const [step, setStep] = useState<SaleStep>('catalog');
@@ -49,6 +54,7 @@ export default function NewSale() {
   const [locations, setLocations] = useState<StockLocation[]>([]);
   const [accounts, setAccounts] = useState<MoneyAccount[]>([]);
   const [cart, setCart] = useState<Record<string, number>>({});
+  const [unitPrices, setUnitPrices] = useState<Record<string, string>>({});
   const [customerId, setCustomerId] = useState('');
   const [locationId, setLocationId] = useState<number | null>(null);
   const locationRef = useRef(locationId);
@@ -182,7 +188,7 @@ export default function NewSale() {
       const nextLocationId = activeLocations.some((item) => item.id === locationRef.current) ? locationRef.current : activeLocations.find((item) => item.is_default)?.id ?? activeLocations[0]?.id ?? null;
       if (nextLocationId !== locationRef.current) {
         catalogRequest.current += 1;
-        setCart({}); setPinnedItems([]); setScannedItems([]);
+        setCart({}); setUnitPrices({}); setPinnedItems([]); setScannedItems([]);
         setProducts([]); setSearchProducts([]); setCatalogLoading(true);
       }
       locationRef.current = nextLocationId;
@@ -265,9 +271,9 @@ export default function NewSale() {
     return sort === 'price_asc' ? price(a) - price(b) : price(b) - price(a);
   });
   const subtotal = useMemo(() => catalogItems.reduce((sum, item) => {
-    const price = salePrice(item, tier);
+    const price = canOverridePrice && unitPrices[item.key]?.trim() ? unitPrices[item.key] : salePrice(item, tier);
     return sum + Number(price ?? 0) * (cart[item.key] ?? 0);
-  }, 0), [catalogItems, cart, tier]);
+  }, 0), [catalogItems, cart, tier, canOverridePrice, unitPrices]);
   const discountValue = discountType === 'percent' ? subtotal * Number(discount || 0) / 100 : Number(discount || 0);
   const total = Math.max(0, subtotal - discountValue + Number(deliveryFee || 0));
   const cartCount = Object.values(cart).reduce((sum, quantity) => sum + quantity, 0);
@@ -325,7 +331,16 @@ export default function NewSale() {
 
   async function submit() {
     if (submitting.current || restoringCommand || pending || storageFailure?.scope === commandScope) return;
+    if (canOverridePrice && Object.entries(unitPrices).some(([key, value]) =>
+      cart[key] > 0 && value.trim() && (!/^\d+(\.\d{1,2})?$/.test(value.trim()) || Number(value) <= 0)
+    )) { setError('Enter a unit price greater than zero, with up to two decimal places.'); return; }
+    if (session?.account?.role === 'employee' && session.account.uses_legacy_access === false && !grants.includes('sales.post')) {
+      setError('Your role cannot post sales.');
+      return;
+    }
     if (!paymentMode) { setError('Choose a payment type to continue.'); return; }
+    if (!canTakePayment && paymentMode !== 'due') { setError('Your role can only record a sale as due.'); return; }
+    if (!canDiscount && Number(discount || 0) !== 0) { setError('Your role cannot apply a discount.'); return; }
     const paidAmount = paymentMode === 'full' ? total.toFixed(2) : (paymentMode === 'due' ? '0' : (paid.trim() || '0'));
     const billingAddress = effectiveSaleLocation?.address?.trim() ?? '';
     if (!session || !businessId || !locationId) { setError('Choose a stock location to continue.'); return; }
@@ -345,7 +360,11 @@ export default function NewSale() {
         delivery_fee: deliveryFee.trim() || '0', delivery_address: deliveryAddress.trim(),
         billing_address: { text: billingAddress, location_id: String(locationId) },
         ...(saleSource.trim() ? { source: saleSource.trim() } : {}), ...(saleNotes.trim() ? { notes: saleNotes.trim() } : {}),
-        lines: catalogItems.filter((item) => cart[item.key] > 0).map((item) => ({ product_id: item.product.id, ...(item.variant ? { variant_id: item.variant.id } : {}), ...(item.unitId ? { unit_id: item.unitId } : {}), quantity: String(cart[item.key]) })),
+        lines: catalogItems.filter((item) => cart[item.key] > 0).map((item) => ({
+          product_id: item.product.id, ...(item.variant ? { variant_id: item.variant.id } : {}),
+          ...(item.unitId ? { unit_id: item.unitId } : {}), quantity: String(cart[item.key]),
+          ...(canOverridePrice && unitPrices[item.key]?.trim() ? { unit_price: unitPrices[item.key].trim() } : {}),
+        })),
       };
       const command = preparedCommand(businessId, session.user.id, payload);
       await prepareCheckoutCommand(command);
@@ -416,7 +435,7 @@ export default function NewSale() {
           <View style={styles.locationCopy}><Text style={styles.locationLabel}>SELLING FROM</Text><Text style={styles.locationName}>{selectedLocation?.name ?? 'Select shop'}</Text></View>
           <AppSymbol name={showLocationPicker ? 'up' : 'down'} size={18} color={palette.primaryDeep} />
         </Pressable>
-        {showLocationPicker ? <View style={styles.locationMenu}>{locations.map((location) => <Pressable key={location.id} onPress={() => { if (location.id !== locationId) { locationRef.current = location.id; catalogRequest.current += 1; setLocationId(location.id); setCart({}); setPinnedItems([]); setScannedItems([]); setProducts([]); setSearchProducts([]); setCatalogLoading(true); setError(''); } setShowLocationPicker(false); }} style={styles.locationOption}><View style={styles.locationOptionCopy}><Text style={styles.locationOptionName}>{location.name}</Text><Text style={styles.locationOptionMeta}>{location.type === 'warehouse' ? 'Warehouse' : 'Shop'}{location.is_default ? ' · Default' : ''}</Text></View>{location.id === locationId ? <AppSymbol name="activate" size={18} color={palette.primaryDeep} /> : null}</Pressable>)}</View> : null}
+        {showLocationPicker ? <View style={styles.locationMenu}>{locations.map((location) => <Pressable key={location.id} onPress={() => { if (location.id !== locationId) { locationRef.current = location.id; catalogRequest.current += 1; setLocationId(location.id); setCart({}); setUnitPrices({}); setPinnedItems([]); setScannedItems([]); setProducts([]); setSearchProducts([]); setCatalogLoading(true); setError(''); } setShowLocationPicker(false); }} style={styles.locationOption}><View style={styles.locationOptionCopy}><Text style={styles.locationOptionName}>{location.name}</Text><Text style={styles.locationOptionMeta}>{location.type === 'warehouse' ? 'Warehouse' : 'Shop'}{location.is_default ? ' · Default' : ''}</Text></View>{location.id === locationId ? <AppSymbol name="activate" size={18} color={palette.primaryDeep} /> : null}</Pressable>)}</View> : null}
         <View style={styles.searchBox}>
           <AppSymbol name="products" size={18} color={palette.muted} />
           <TextInput value={query} onChangeText={setQuery} placeholder="Search products or SKU" placeholderTextColor={palette.muted} style={styles.searchInput} />
@@ -496,20 +515,25 @@ export default function NewSale() {
           {catalogItems.filter((item) => cart[item.key]).map((item) => {
             const { product, variant } = item;
             const quantity = cart[item.key];
-            const price = Number(salePrice(item, tier)) || 0;
+            const price = Number((canOverridePrice && unitPrices[item.key]?.trim()) || salePrice(item, tier)) || 0;
             return <View key={item.key} style={styles.billRow}>
               <View style={{ width: 44, height: 44, borderRadius: 10, overflow: 'hidden', backgroundColor: palette.primarySoft, alignItems: 'center', justifyContent: 'center' }}>{resolveAssetUrl(product.image_url) ? <Image source={{ uri: resolveAssetUrl(product.image_url) ?? undefined }} style={{ width: '100%', height: '100%' }} resizeMode="cover" /> : <AppSymbol name="products" size={20} color={palette.primaryDeep} />}</View><View style={styles.billCopy}><Text style={styles.billName}>{product.name}{variant?.label ? ` · ${variant.label}` : ''}</Text><Text style={styles.billMeta}>{quantity} {item.unitName ?? variant?.base_unit ?? product.base_unit} × ৳{price.toFixed(2)}</Text></View>
+              {canOverridePrice && <TextInput
+                accessibilityLabel={`Unit price for ${product.name}`}
+                value={unitPrices[item.key] ?? ''} placeholder={String(salePrice(item, tier) ?? '')}
+                keyboardType="decimal-pad" style={[styles.discountInput, { width: 80, flex: 0 }]}
+                onChangeText={value => setUnitPrices(current => ({ ...current, [item.key]: value }))} />}
               <Text style={styles.billAmount}>৳{(quantity * price).toFixed(2)}</Text>
               <Stepper quantity={quantity} onMinus={() => changeQuantity(item.key, -1)} onPlus={() => changeQuantity(item.key, 1)} compact />
             </View>;
           })}
-          <View style={styles.optionsRow}><OptionButton icon="price" label={showDiscount ? 'Discount added' : 'Add discount'} onPress={() => setShowDiscount((value) => !value)} /></View>
-          {showDiscount ? <View style={styles.discountRow}><TextInput value={discount} onChangeText={setDiscount} keyboardType="decimal-pad" placeholder="Discount" placeholderTextColor={palette.muted} style={styles.discountInput} /><Segment icon="price" label="Fixed" selected={discountType === 'amount'} onPress={() => setDiscountType('amount')} /><Segment icon="percent" label="Percent" selected={discountType === 'percent'} onPress={() => setDiscountType('percent')} /></View> : null}
+          {canDiscount && <View style={styles.optionsRow}><OptionButton icon="price" label={showDiscount ? 'Discount added' : 'Add discount'} onPress={() => setShowDiscount((value) => !value)} /></View>}
+          {canDiscount && showDiscount ? <View style={styles.discountRow}><TextInput value={discount} onChangeText={setDiscount} keyboardType="decimal-pad" placeholder="Discount" placeholderTextColor={palette.muted} style={styles.discountInput} /><Segment icon="price" label="Fixed" selected={discountType === 'amount'} onPress={() => setDiscountType('amount')} /><Segment icon="percent" label="Percent" selected={discountType === 'percent'} onPress={() => setDiscountType('percent')} /></View> : null}
           <View style={{ gap: 8 }}><Text style={styles.fieldLabel}>Delivery charge <Text style={styles.muted}>(optional)</Text></Text><TextInput value={deliveryFee} onChangeText={setDeliveryFee} keyboardType="decimal-pad" placeholder="৳0.00" placeholderTextColor={palette.muted} style={styles.formInput} />{Number(deliveryFee || 0) > 0 ? <><Text style={styles.fieldLabel}>Delivery address</Text><TextInput value={deliveryAddress} onChangeText={setDeliveryAddress} placeholder="Where should the order be delivered?" placeholderTextColor={palette.muted} style={[styles.formInput, { minHeight: 68 }]} multiline /></> : null}</View>
           <View style={styles.totalCard}><View style={styles.totalLine}><Text style={styles.totalLabel}>Subtotal</Text><Text style={styles.totalLabel}>৳{subtotal.toFixed(2)}</Text></View><View style={styles.totalLine}><Text style={styles.totalLabel}>Discount</Text><Text style={styles.totalLabel}>− ৳{Math.min(discountValue, subtotal).toFixed(2)}</Text></View>{Number(deliveryFee || 0) > 0 ? <View style={styles.totalLine}><Text style={styles.totalLabel}>Delivery</Text><Text style={styles.totalLabel}>৳{Number(deliveryFee).toFixed(2)}</Text></View> : null}<View style={styles.totalDivider} /><View style={styles.totalLine}><Text style={styles.totalStrong}>Total amount</Text><Text style={styles.totalAmount}>৳{total.toFixed(2)}</Text></View></View>
           <View style={paymentTypeStyles.paymentHeading}><Text style={styles.fieldLabel}>Payment type <Text style={paymentTypeStyles.requiredMark}>*</Text></Text><Text style={paymentTypeStyles.paymentHint}>Choose how this sale will be paid.</Text></View>
           <View style={paymentTypeStyles.paymentModes}>
-            {([['full', 'Full', 'Paid now'], ['partial', 'Partial', 'Some paid now'], ['due', 'Due', 'Pay later']] as const).map(([value, label, hint]) => <Pressable key={value} accessibilityRole="radio" accessibilityState={{ selected: paymentMode === value }} onPress={() => { setPaymentMode(value); setError(''); if (value !== 'full' && !customerId) setShowCustomerPicker(true); }} style={[paymentTypeStyles.paymentModeCard, paymentMode === value && paymentTypeStyles.paymentModeSelected]}>
+            {([['full', 'Full', 'Paid now'], ['partial', 'Partial', 'Some paid now'], ['due', 'Due', 'Pay later']] as const).filter(([value]) => canTakePayment || value === 'due').map(([value, label, hint]) => <Pressable key={value} accessibilityRole="radio" accessibilityState={{ selected: paymentMode === value }} onPress={() => { setPaymentMode(value); setError(''); if (value !== 'full' && !customerId) setShowCustomerPicker(true); }} style={[paymentTypeStyles.paymentModeCard, paymentMode === value && paymentTypeStyles.paymentModeSelected]}>
               <View style={[paymentTypeStyles.paymentRadio, paymentMode === value && paymentTypeStyles.paymentRadioSelected]}>{paymentMode === value ? <AppSymbol name="activate" size={15} color="white" /> : null}</View>
               <Text style={[paymentTypeStyles.paymentModeLabel, paymentMode === value && paymentTypeStyles.paymentModeLabelSelected]}>{label}</Text><Text style={[paymentTypeStyles.paymentModeHint, paymentMode === value && paymentTypeStyles.paymentModeHintSelected]}>{hint}</Text>
             </Pressable>)}

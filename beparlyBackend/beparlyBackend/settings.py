@@ -30,6 +30,9 @@ if local_env.exists():
 
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'django-insecure-local-development-only-change-me')
+TEAM_SMS_WEBHOOK_URL = os.environ.get('TEAM_SMS_WEBHOOK_URL', '')
+TEAM_SMS_WEBHOOK_TOKEN = os.environ.get('TEAM_SMS_WEBHOOK_TOKEN', '')
+TEAM_SMS_SENDER = os.environ.get('TEAM_SMS_SENDER', 'accounts.sms.send' if TEAM_SMS_WEBHOOK_URL else '')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get('DJANGO_DEBUG', '1') == '1'

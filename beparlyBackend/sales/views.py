@@ -2,17 +2,17 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import DecimalField, Sum, Value
 from django.db.models.functions import Coalesce
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import JsonResponse
 from django.http import HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 
 from accounting.models import Contact, IncomeCategory, MoneyAccount, normalize_customer_phone
 from accounting.services import balance, create_financial_category
-from accounts.models import BusinessMember
+from accounts.models import Business, BusinessMember
 from accounts.views import body, current_member, current_session, error
 from stockkeeper.services import StockError, business_today
 
@@ -22,28 +22,100 @@ from .return_workflow import receive_credited_goods, decide_inspected_goods, ref
 from accounting.services import AccountingError, command_uuid
 
 
-def member_for(request, business_id):
+from accounts.team_policy import (
+    MONEY_BALANCES, SALES_CANCEL, SALES_COLLECT, SALES_CREDIT, SALES_DISPOSITION, SALES_POST,
+    SALES_PRINT, SALES_RECEIVE, SALES_REFUND, SALES_SHARE, SALES_VIEW_ALL, SALES_VIEW_OWN, allows, uses_legacy_access,
+)
+
+
+def member_for(request, business_id, *, read_history=False, checkout=False, output=False, collection=False,
+               refund=False):
     session = current_session(request)
     if not session:
         return None, None, error('unauthorized', 'Please sign in.', 401)
     member = current_member(session, business_id)
     if not member:
         return None, None, error('not_found', 'Business not found.', 404)
-    if member.role != BusinessMember.OWNER and not member.can_post_stock:
+    if refund:
+        if not allows(member, SALES_REFUND) or not (
+            allows(member, SALES_VIEW_OWN) or allows(member, SALES_VIEW_ALL)
+        ):
+            return None, None, error('forbidden', 'Your role cannot record refunds.', 403)
+        return member, session, None
+    if collection and member.role != BusinessMember.OWNER and not uses_legacy_access(member):
+        if not allows(member, SALES_COLLECT) or not (
+            allows(member, SALES_VIEW_OWN) or allows(member, SALES_VIEW_ALL)
+        ):
+            return None, None, error('forbidden', 'Your role cannot collect payments on sales.', 403)
+        return member, session, None
+    if output and member.role != BusinessMember.OWNER and not uses_legacy_access(member):
+        required = {'print': SALES_PRINT, 'share': SALES_SHARE}.get(request.GET.get('output'))
+        if not required or not allows(member, required) or not (
+            allows(member, SALES_VIEW_OWN) or allows(member, SALES_VIEW_ALL)
+        ):
+            return None, None, error('forbidden', 'Your role does not allow this document output.', 403)
+        return member, session, None
+    if checkout and allows(member, SALES_POST):
+        return member, session, None
+    if read_history and (allows(member, SALES_VIEW_OWN) or allows(member, SALES_VIEW_ALL)):
+        return member, session, None
+    if member.role != BusinessMember.OWNER and allows(member, SALES_VIEW_OWN) and not allows(member, SALES_VIEW_ALL):
+        return None, None, error('forbidden', 'Your role allows viewing your own sales history.', 403)
+    if member.role != BusinessMember.OWNER and (not uses_legacy_access(member) or not member.can_post_stock):
         return None, None, error('forbidden', 'You do not have permission to post sales.', 403)
     return member, session, None
+
+
+def history_queryset(member):
+    rows = Sale.objects.filter(business_id=member.business_id)
+    if allows(member, SALES_VIEW_OWN) and not allows(member, SALES_VIEW_ALL):
+        return rows.filter(actor_id=member.user_id)
+    return rows
+
+
+def scoped_sale_action(request, business_id, permission, *, legacy_stock=False):
+    session = current_session(request)
+    if not session:
+        return None, None, error('unauthorized', 'Please sign in.', 401)
+    member = current_member(session, business_id)
+    if not member:
+        return None, None, error('not_found', 'Business not found.', 404)
+    Business.objects.select_for_update().filter(pk=business_id).first()
+    member = current_member(session, business_id)
+    if member and (allows(member, SALES_VIEW_OWN) or allows(member, SALES_VIEW_ALL)) and allows(member, permission):
+        return member, session, None
+    if member and legacy_stock and uses_legacy_access(member) and member.can_post_stock:
+        return member, session, None
+    return None, None, error('forbidden', 'Your role does not allow this sales action.', 403)
+
+
+def history_record(sale, member):
+    result = serialize_sale(sale, include_lines=True)
+    if member.role != BusinessMember.OWNER and not uses_legacy_access(member):
+        result.pop('purchase_cost', None)
+        result.pop('profit', None)
+        for line in result['lines']:
+            line.pop('inventory_cost', None)
+    return result
 
 
 SALES_PAGE_SIZE = 100
 
 
 @csrf_exempt
+@transaction.atomic
 def sales(request, business_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
-    member, session, problem = member_for(request, business_id)
+    member, session, problem = member_for(request, business_id, read_history=request.method == 'GET',
+                                         checkout=request.method == 'POST')
     if problem:
         return problem
+    if request.method == 'POST':
+        Business.objects.select_for_update().filter(pk=business_id).first()
+        member, session, problem = member_for(request, business_id, checkout=True)
+        if problem:
+            return problem
     if request.method == 'GET':
         try:
             page = int(request.GET.get('page', '1'))
@@ -51,7 +123,7 @@ def sales(request, business_id):
             return error('invalid_input', 'Choose a valid sales page.')
         if page < 1:
             return error('invalid_input', 'Choose a valid sales page.')
-        rows = Sale.objects.filter(business=member.business)
+        rows = history_queryset(member)
         if request.GET.get('customer_id'):
             try:
                 customer_id = uuid.UUID(request.GET['customer_id'])
@@ -62,12 +134,14 @@ def sales(request, business_id):
         rows = list(rows.select_related('customer', 'location').prefetch_related(
             'lines', 'payments__account', 'returns__lines__receipts',
             'returns__refund_payments', 'returns__refund_account').order_by('-created_at', '-pk')[start:start + SALES_PAGE_SIZE + 1])
-        return JsonResponse({'sales': [serialize_sale(row, include_lines=True) for row in rows[:SALES_PAGE_SIZE]],
+        return JsonResponse({'sales': [history_record(row, member) for row in rows[:SALES_PAGE_SIZE]],
             'next_page': page + 1 if len(rows) > SALES_PAGE_SIZE else None})
     try:
         command_id = command_uuid(request.headers.get('X-Command-ID'))
         sale = create_sale(member.business, session.user, command_id, body(request))
-        return JsonResponse({'sale': serialize_sale(sale, include_lines=True)}, status=201)
+        return JsonResponse({'sale': history_record(sale, member)}, status=201)
+    except PermissionDenied as exc:
+        return error('forbidden', str(exc), 403)
     except (ValueError, StockError, AccountingError) as exc:
         return error('invalid_input', str(exc))
     except IntegrityError:
@@ -77,7 +151,7 @@ def sales(request, business_id):
 def sale_command_status(request, business_id, command_id):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
-    member, session, problem = member_for(request, business_id)
+    member, session, problem = member_for(request, business_id, checkout=True)
     if problem:
         return problem
     sale = Sale.objects.filter(business=member.business, command_id=command_id)
@@ -89,13 +163,13 @@ def sale_command_status(request, business_id, command_id):
     if not sale:
         return error('not_found', 'No confirmed sale has this command ID.', 404)
     return JsonResponse({'status': 'confirmed', 'request_hash': sale.request_hash,
-                         'sale': serialize_sale(sale, include_lines=True)})
+                         'sale': history_record(sale, member)})
 
 
 def sales_hub_summary(request, business_id):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
-    member, session, problem = member_for(request, business_id)
+    member, session, problem = member_for(request, business_id, read_history=True)
     if problem:
         return problem
     today = business_today(member.business)
@@ -103,7 +177,7 @@ def sales_hub_summary(request, business_id):
     amounts = {start + timedelta(days=day): {'amount': Decimal('0'), 'count': 0} for day in range(7)}
     returned = Coalesce(Sum('returns__amount'), Value(Decimal('0.00')),
                         output_field=DecimalField(max_digits=18, decimal_places=2))
-    rows = (Sale.objects.filter(business=member.business, status='completed')
+    rows = (history_queryset(member).filter(status='completed')
             .values('id', 'invoice_date', 'total', 'paid').annotate(returned=returned))
     count, collected, due = 0, Decimal('0'), Decimal('0')
     for sale in rows:
@@ -124,16 +198,21 @@ def sales_hub_summary(request, business_id):
 def sales_options(request, business_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
-    member, session, problem = member_for(request, business_id)
+    collection = request.method == 'GET' and request.GET.get('purpose') == 'collection'
+    refund = request.method == 'GET' and request.GET.get('purpose') == 'refund'
+    member, session, problem = member_for(request, business_id,
+                                         checkout=request.method == 'GET' and not (collection or refund),
+                                         collection=collection, refund=refund)
     if problem:
         return problem
     if request.method == 'GET':
         accounts = MoneyAccount.objects.filter(business=member.business, is_active=True).select_related('ledger_account').order_by('-is_default', 'name')
-        contacts = Contact.objects.filter(business=member.business, is_customer=True, is_active=True).order_by('name') if request.GET.get('include_contacts') != 'false' else []
-        categories = IncomeCategory.objects.filter(business=member.business).order_by('name')
+        contacts = Contact.objects.filter(business=member.business, is_customer=True, is_active=True).order_by('name') if not (collection or refund) and request.GET.get('include_contacts') != 'false' else []
+        categories = [] if collection or refund else IncomeCategory.objects.filter(business=member.business).order_by('name')
         return JsonResponse({'accounts': [{'id': str(item.pk), 'name': item.name, 'kind': item.kind,
             'masked_reference': item.masked_reference, 'is_default': item.is_default, 'is_active': item.is_active,
-            'balance': str(balance(item.ledger_account)), 'created_at': item.created_at.isoformat()} for item in accounts],
+            **({'balance': str(balance(item.ledger_account))} if allows(member, MONEY_BALANCES) or uses_legacy_access(member) else {}),
+            'created_at': item.created_at.isoformat()} for item in accounts],
             'contacts': [{'id': str(item.pk), 'name': item.name, 'phone': item.phone, 'customer_type': item.customer_type, 'is_customer': True, 'is_supplier': item.is_supplier,
                 'customer_advance': '0', 'supplier_advance': '0', 'to_collect': '0', 'to_pay': '0'} for item in contacts],
             'categories': [{'id': item.pk, 'name': item.name} for item in categories]})
@@ -149,9 +228,11 @@ def sales_options(request, business_id):
 def sales_customers(request, business_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
-    member, session, problem = member_for(request, business_id)
+    member, session, problem = member_for(request, business_id, checkout=True)
     if problem:
         return problem
+    if request.method == 'POST' and not uses_legacy_access(member) and not allows(member, 'contacts.customer_create'):
+        return error('forbidden', 'Your role cannot create customers.', 403)
     if request.method == 'GET':
         from django.db.models import Q
         query = Contact.objects.filter(business=member.business, is_customer=True, is_active=True)
@@ -182,20 +263,27 @@ def sales_customers(request, business_id):
 
 
 @csrf_exempt
+@transaction.atomic
 def sale_detail(request, business_id, sale_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
-    member, session, problem = member_for(request, business_id)
+    collecting = request.method == 'POST'
+    member, session, problem = member_for(request, business_id, read_history=not collecting, collection=collecting)
     if problem:
         return problem
-    sale = Sale.objects.filter(business=member.business, pk=sale_id).select_related('customer').prefetch_related(
+    if collecting:
+        Business.objects.select_for_update().filter(pk=business_id).first()
+        member, session, problem = member_for(request, business_id, collection=True)
+        if problem:
+            return problem
+    sale = history_queryset(member).filter(pk=sale_id).select_related('customer').prefetch_related(
         'lines', 'payments__account', 'returns__lines__receipts',
         'returns__refund_payments', 'returns__refund_account').first()
     if not sale:
         return error('not_found', 'Sale not found.', 404)
     if request.method == 'GET':
         from purchases.batch_actions import record_notes
-        result = serialize_sale(sale, include_lines=True)
+        result = history_record(sale, member)
         result['added_notes'] = record_notes(member.business, 'sale', sale.pk)
         return JsonResponse({'sale': result})
     try:
@@ -207,7 +295,7 @@ def sale_detail(request, business_id, sale_id):
             raise SaleError('Choose a payment account in this business.')
         payment = collect_sale(sale, session.user, command_uuid(request.headers.get('X-Command-ID')), data['amount'], account)
         sale.refresh_from_db()
-        return JsonResponse({'sale': serialize_sale(sale, include_lines=True), 'payment_id': str(payment.pk)}, status=201)
+        return JsonResponse({'sale': history_record(sale, member), 'payment_id': str(payment.pk)}, status=201)
     except (ValueError, AccountingError) as exc:
         return error('invalid_input', str(exc))
     except IntegrityError:
@@ -215,15 +303,14 @@ def sale_detail(request, business_id, sale_id):
 
 
 @csrf_exempt
+@transaction.atomic
 def sale_cancel(request, business_id, sale_id):
     if request.method != 'POST':
         return error('method_not_allowed', 'Use POST.', 405)
-    member, session, problem = member_for(request, business_id)
+    member, session, problem = scoped_sale_action(request, business_id, SALES_CANCEL)
     if problem:
         return problem
-    if member.role != BusinessMember.OWNER:
-        return error('forbidden', 'Only the owner can cancel a draft sale.', 403)
-    sale = Sale.objects.filter(business=member.business, pk=sale_id).first()
+    sale = history_queryset(member).filter(pk=sale_id).first()
     if not sale:
         return error('not_found', 'Sale not found.', 404)
     try:
@@ -231,7 +318,7 @@ def sale_cancel(request, business_id, sale_id):
         if set(data) != {'reason'}:
             raise SaleError('Enter a reason for cancelling this sale.')
         sale = cancel_sale(sale, session.user, command_uuid(request.headers.get('X-Command-ID')), data['reason'])
-        return JsonResponse({'sale': serialize_sale(sale, include_lines=True)})
+        return JsonResponse({'sale': history_record(sale, member)})
     except SaleError as exc:
         return error('invalid_action', str(exc), 409)
     except (ValueError, AccountingError) as exc:
@@ -241,15 +328,14 @@ def sale_cancel(request, business_id, sale_id):
 
 
 @csrf_exempt
+@transaction.atomic
 def sale_returns(request, business_id, sale_id):
     if request.method != 'POST':
         return error('method_not_allowed', 'Use POST.', 405)
-    member, session, problem = member_for(request, business_id)
+    member, session, problem = scoped_sale_action(request, business_id, SALES_CREDIT)
     if problem:
         return problem
-    if member.role != BusinessMember.OWNER:
-        return error('forbidden', 'Only the owner can issue a sale credit.', 403)
-    sale = Sale.objects.filter(business=member.business, pk=sale_id).first()
+    sale = history_queryset(member).filter(pk=sale_id).first()
     if not sale:
         return error('not_found', 'Sale not found.', 404)
     try:
@@ -258,7 +344,7 @@ def sale_returns(request, business_id, sale_id):
             raise SaleError('Send a reason, credited items and optional delivery credit.')
         sale_return = return_sale(sale, session.user, command_uuid(request.headers.get('X-Command-ID')), data)
         sale.refresh_from_db()
-        return JsonResponse({'sale': serialize_sale(sale, include_lines=True), 'return_id': str(sale_return.pk)}, status=201)
+        return JsonResponse({'sale': history_record(sale, member), 'return_id': str(sale_return.pk)}, status=201)
     except (ValueError, ValidationError, AccountingError, StockError) as exc:
         return error('invalid_input', str(exc))
     except IntegrityError:
@@ -266,21 +352,25 @@ def sale_returns(request, business_id, sale_id):
 
 
 @csrf_exempt
+@transaction.atomic
 def sale_return_receipt(request, business_id, sale_id, return_id):
     if request.method != 'POST':
         return error('method_not_allowed', 'Use POST.', 405)
-    member, session, problem = member_for(request, business_id)
+    member, session, problem = scoped_sale_action(request, business_id, SALES_RECEIVE, legacy_stock=True)
     if problem:
         return problem
     credit = SaleReturn.objects.filter(pk=return_id, sale_id=sale_id,
-        sale__business=member.business).select_related('sale').first()
+        sale__in=history_queryset(member)).select_related('sale').first()
     if not credit:
         return error('not_found', 'Sale credit not found.', 404)
     try:
+        data = body(request)
+        if not uses_legacy_access(member) and not allows(member, SALES_DISPOSITION) and data.get('condition') != 'inspection':
+            return error('forbidden', 'Receive these goods for inspection. Your role cannot decide their disposition.', 403)
         receipt = receive_credited_goods(credit, session.user,
-            command_uuid(request.headers.get('X-Command-ID')), body(request))
+            command_uuid(request.headers.get('X-Command-ID')), data)
         credit.sale.refresh_from_db()
-        return JsonResponse({'sale': serialize_sale(credit.sale, include_lines=True),
+        return JsonResponse({'sale': history_record(credit.sale, member),
             'receipt_id': str(receipt.pk)}, status=201)
     except (ValueError, ValidationError, AccountingError, StockError) as exc:
         return error('invalid_input', str(exc))
@@ -289,18 +379,17 @@ def sale_return_receipt(request, business_id, sale_id, return_id):
 
 
 @csrf_exempt
+@transaction.atomic
 def sale_return_disposition(request, business_id, sale_id, return_id, receipt_id):
     if request.method != 'POST':
         return error('method_not_allowed', 'Use POST.', 405)
-    member, session, problem = member_for(request, business_id)
+    member, session, problem = scoped_sale_action(request, business_id, SALES_DISPOSITION)
     if problem:
         return problem
-    if member.role != BusinessMember.OWNER:
-        return error('forbidden', 'Only the owner can finalize inspected returned goods.', 403)
     receipt = SaleReturnReceipt.objects.filter(pk=receipt_id,
         return_line__sale_return_id=return_id,
         return_line__sale_return__sale_id=sale_id,
-        business=member.business).select_related('return_line__sale_return__sale').first()
+        business=member.business, return_line__sale_return__sale__in=history_queryset(member)).select_related('return_line__sale_return__sale').first()
     if not receipt:
         return error('not_found', 'Inspection receipt not found.', 404)
     try:
@@ -308,7 +397,7 @@ def sale_return_disposition(request, business_id, sale_id, return_id, receipt_id
             command_uuid(request.headers.get('X-Command-ID')), body(request))
         sale = receipt.return_line.sale_return.sale
         sale.refresh_from_db()
-        return JsonResponse({'sale': serialize_sale(sale, include_lines=True),
+        return JsonResponse({'sale': history_record(sale, member),
             'disposition_id': str(decision.pk)}, status=201)
     except (ValueError, ValidationError, AccountingError, StockError) as exc:
         return error('invalid_input', str(exc))
@@ -317,23 +406,26 @@ def sale_return_disposition(request, business_id, sale_id, return_id, receipt_id
 
 
 @csrf_exempt
+@transaction.atomic
 def sale_return_refund(request, business_id, sale_id, return_id):
     if request.method != 'POST':
         return error('method_not_allowed', 'Use POST.', 405)
-    member, session, problem = member_for(request, business_id)
+    member, session, problem = member_for(request, business_id, refund=True)
     if problem:
         return problem
-    if member.role != BusinessMember.OWNER:
-        return error('forbidden', 'Only the owner can confirm an executed refund.', 403)
+    Business.objects.select_for_update().filter(pk=business_id).first()
+    member, session, problem = member_for(request, business_id, refund=True)
+    if problem:
+        return problem
     credit = SaleReturn.objects.filter(pk=return_id, sale_id=sale_id,
-        sale__business=member.business).select_related('sale').first()
+        sale__in=history_queryset(member)).select_related('sale').first()
     if not credit:
         return error('not_found', 'Sale credit not found.', 404)
     try:
         refund = refund_credited_sale(credit, session.user,
             command_uuid(request.headers.get('X-Command-ID')), body(request))
         credit.sale.refresh_from_db()
-        return JsonResponse({'sale': serialize_sale(credit.sale, include_lines=True),
+        return JsonResponse({'sale': history_record(credit.sale, member),
             'refund_id': str(refund.pk)}, status=201)
     except (ValueError, ValidationError, AccountingError) as exc:
         return error('invalid_input', str(exc))
@@ -349,10 +441,10 @@ def sale_document(request, business_id, sale_id, kind):
     paper = request.GET.get('paper')
     if kind != 'label' and paper and paper not in (('A4', 'A5') if kind in ('invoice', 'challan') else ('58mm', '80mm')):
         return error('invalid_input', 'Choose a supported paper size.')
-    member, session, problem = member_for(request, business_id)
+    member, session, problem = member_for(request, business_id, output=True)
     if problem:
         return problem
-    sale = (Sale.objects.filter(business=member.business, pk=sale_id, status='completed')
+    sale = (history_queryset(member).filter(pk=sale_id, status='completed')
             .select_related('business', 'customer', 'location').prefetch_related('lines', 'payments__account').first())
     if not sale:
         return error('not_found', 'Active sale not found.', 404)

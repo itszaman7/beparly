@@ -65,7 +65,16 @@ class BunnyStorageTests(SimpleTestCase):
     @patch('sales.models.QuotationLine.objects.filter')
     def test_replacing_image_preserves_quoted_file(self, quoted, delete):
         quoted.return_value.exists.return_value = True
-        delete_unreferenced_image('products/quoted.png')
+        with (
+            patch('media_library.models.MediaAsset.objects.filter') as media,
+            patch('products.models.Product.objects.filter') as products,
+            patch('accounting.models.Contact.objects.filter') as contacts,
+            patch('accounts.models.Business.objects.filter') as businesses,
+        ):
+            for query in (media, products, contacts, businesses):
+                query.return_value.exists.return_value = False
+            delete_unreferenced_image('products/quoted.png')
+        quoted.assert_called_once_with(image_url_snapshot='products/quoted.png')
         delete.assert_not_called()
 
     @override_settings(API_ALLOWED_ORIGINS={'https://app.example.com'})

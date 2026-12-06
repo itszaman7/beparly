@@ -16,7 +16,7 @@ export default function IncomeCategoriesScreen() {
   const { session } = useAuth();
   const token = session?.token;
   const businessId = session?.account?.business.id;
-  const owner = session?.account?.role === 'owner';
+  const owner = session?.account?.role === 'owner' || !!session?.account?.permissions?.includes('money.manage_categories');
   const [categories, setCategories] = useState<IncomeCategory[]>([]);
   const [name, setName] = useState('');
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -54,7 +54,7 @@ export default function IncomeCategoriesScreen() {
       <YStack width="100%" maxWidth={560} gap={14}>
         <Text color={palette.secondary} fontSize={13} lineHeight={19}>A category describes where income outside product sales came from, such as commission or service fees. It helps group that income in reports. Product sales are recorded separately.</Text>
         <Text color={palette.secondary} fontSize={12}>Sales and Miscellaneous income are built-in. Add your own category to use a different name.</Text>
-        {!owner && <Text role="alert" color="#A62925">Only the business owner can add or rename income categories.</Text>}
+        {!owner && <Text role="alert" color="#A62925">Your role cannot add or rename income categories.</Text>}
         {loading ? <ActivityIndicator color={palette.primaryDeep} /> : categories.map((item) => <YStack key={item.id} backgroundColor={palette.surface} borderWidth={1} borderColor={palette.border} borderRadius={14} padding={16} gap={10}>
           <XStack alignItems="center" justifyContent="space-between" gap={10}>
             <Text flex={1} color={palette.ink} fontWeight="700">{item.name}{item.name.toLowerCase() === 'sales' ? ' · Used by Sales' : ''}</Text>

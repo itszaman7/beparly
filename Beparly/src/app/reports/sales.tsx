@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppSymbol } from '@/components/app-symbol';
 import { AppText as Text } from '@/components/app-text';
 import { useAuth } from '@/features/auth/auth-context';
+import { canReadReport } from '@/features/reports/access';
 import { SaleLink } from '@/features/reports/sale-link';
 import { releaseWebFocus } from '@/features/reports/web-focus';
 import { api, type ReportSalesResponse } from '@/services/api';
@@ -28,7 +29,7 @@ export default function ReportSales() {
   const data = state?.key === key ? state.data : null;
   const error = state?.key === key ? state.error : '';
   useEffect(() => {
-    if (!session?.token || !businessId || session.account?.role !== 'owner') return;
+    if (!session?.token || !businessId || !canReadReport(session?.account, 'sales')) return;
     const query = new URLSearchParams();
     const filters = { start_date, end_date, as_of, product_id, variant_id, customer_id, location_id };
     for (const name of Object.keys(filters) as (keyof typeof filters)[]) if (filters[name]) query.set(name, filters[name]);
@@ -38,8 +39,8 @@ export default function ReportSales() {
       if (active) setState({ key, data: result, error: '' });
     }).catch((problem: Error) => { if (active) setState({ key, data: null, error: problem.message }); });
     return () => { active = false; };
-  }, [session?.token, session?.account?.role, businessId, filterKey, page, retry, key, start_date, end_date, as_of, product_id, variant_id, customer_id, location_id]);
-  if (session?.account?.role !== 'owner') return null;
+  }, [session?.token, session?.account, businessId, filterKey, page, retry, key, start_date, end_date, as_of, product_id, variant_id, customer_id, location_id]);
+  if (!canReadReport(session?.account, 'sales')) return null;
   return <SafeAreaView style={styles.safe}><ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={retry > 0 && state?.key !== key} onRefresh={() => setRetry((value) => value + 1)} />}>
     <View style={styles.heading}><Pressable onPress={() => { releaseWebFocus(); router.back(); }} accessibilityRole="button" accessibilityLabel="Back to report" style={styles.back}><AppSymbol name="back" size={20} color="#15211F" /></Pressable><View style={{ flex: 1 }}><Text style={styles.eyebrow}>REPORT SALES</Text><Text style={styles.title}>Sales details</Text></View></View>
     <Text style={styles.muted}>{params.as_of ? `Posted through ${params.as_of}` : `Posted ${params.start_date} to ${params.end_date}`}</Text>

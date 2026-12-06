@@ -12,6 +12,11 @@ from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.models import Count
+from .team_policy import (
+    PURCHASE_PERMISSIONS, PURCHASE_VIEW, SALES_VIEW_ALL, SALES_VIEW_OWN, TEAM_ASSIGN,
+    TEAM_INVITE, TEAM_PHONE, TEAM_SUSPEND, TEAM_VIEW, allows, can_manage_employee,
+    uses_grants, uses_legacy_access,
+)
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -59,14 +64,15 @@ def current_session(request):
 
 def current_member(session, business_id):
     return (
-        BusinessMember.objects.select_related('business')
-        .filter(user=session.user, business_id=business_id)
+        BusinessMember.objects.select_related('business', 'team_role')
+        .filter(user=session.user, business_id=business_id, is_active=True)
         .first()
     )
 
 
 def account_data(user):
     return {
+        'authorization_expires_at': (timezone.now() + timedelta(hours=24)).isoformat(),
         'user': {'id': user.id, 'name': user.first_name, 'phone': user.phone,
                  'avatar_url': user.avatar.url if user.avatar else None},
         'businesses': [
@@ -75,8 +81,12 @@ def account_data(user):
              'show_currency_symbol': member.business.show_currency_symbol,
              'invoice_footer_text': member.business.invoice_footer_text,
              'timezone': member.business.timezone,
-             'role': member.role, 'can_manage_purchases': member.role == BusinessMember.OWNER or member.can_manage_purchases}
-            for member in BusinessMember.objects.select_related('business').filter(user=user).order_by('id')
+             'role': member.role, 'can_manage_purchases': member.role == BusinessMember.OWNER
+             or (uses_legacy_access(member) and member.can_manage_purchases) or uses_grants(member, PURCHASE_PERMISSIONS),
+             'uses_legacy_access': uses_legacy_access(member),
+             'permissions': member.team_role.permissions if member.team_role and member.team_role.business_id == member.business_id else [],
+             'permission_revision': f'{member.team_role_id or 0}:{member.team_role.revision if member.team_role else 0}'}
+            for member in BusinessMember.objects.select_related('business', 'team_role').filter(user=user, is_active=True).order_by('id')
         ],
     }
 
@@ -190,7 +200,7 @@ def businesses(request):
     if not session:
         return error('unauthorized', 'Please sign in.', 401)
     if request.method == 'POST':
-        if not BusinessMember.objects.filter(user=session.user, role=BusinessMember.OWNER).exists():
+        if not BusinessMember.objects.filter(user=session.user, role=BusinessMember.OWNER, is_active=True).exists():
             return error('forbidden', 'Only an existing business owner can create another shop.', 403)
         try:
             data = body(request)
@@ -223,7 +233,7 @@ def business_switcher_summary(request):
     from products.models import Product
     from stockkeeper.models import StockLocation
 
-    business_ids = list(BusinessMember.objects.filter(user=session.user).values_list('business_id', flat=True))
+    business_ids = list(BusinessMember.objects.filter(user=session.user, is_active=True).values_list('business_id', flat=True))
     products = dict(Product.objects.filter(business_id__in=business_ids, is_active=True)
                     .values('business_id').annotate(total=Count('id')).values_list('business_id', 'total'))
     locations = dict(StockLocation.objects.filter(business_id__in=business_ids, is_active=True)
@@ -242,16 +252,18 @@ def dashboard_activity(request, business_id):
     if not member:
         return error('not_found', 'Business not found.', 404)
     events = []
-    if member.role == BusinessMember.OWNER or member.can_post_stock:
-        from sales.models import Sale
-        sales = (Sale.objects.filter(business=member.business, status='completed')
+    if allows(member, SALES_VIEW_OWN) or allows(member, SALES_VIEW_ALL) or (
+        uses_legacy_access(member) and member.can_post_stock
+    ):
+        from sales.views import history_queryset
+        sales = (history_queryset(member).filter(status='completed')
                  .prefetch_related('returns').order_by('-created_at')[:4])
         for sale in sales:
             returned = sum((row.amount for row in sale.returns.all()), Decimal('0'))
             events.append({'kind': 'sale', 'id': str(sale.pk), 'number': sale.invoice_number,
                            'party_name': sale.customer_name_snapshot or 'Walk-in customer',
                            'amount': str(sale.total - returned), 'created_at': sale.created_at})
-    if member.role == BusinessMember.OWNER or member.can_manage_purchases:
+    if allows(member, PURCHASE_VIEW) or (uses_legacy_access(member) and member.can_manage_purchases):
         from purchases.models import Purchase
         purchases = (Purchase.objects.filter(business=member.business, status='completed')
                      .order_by('-completed_at', '-pk')[:4])
@@ -273,10 +285,21 @@ def business_profile(request, business_id):
     if not member:
         return error('not_found', 'Business profile not found.', 404)
     if request.method == 'PATCH':
-        if member.role != BusinessMember.OWNER:
-            return error('forbidden', 'Only the business owner can edit business settings.', 403)
         try:
             data = body(request)
+            from .team_policy import allows
+
+            fields = {
+                'settings.business': {'name', 'phone', 'address', 'show_currency_symbol'},
+                'settings.print': {'invoice_footer_text', 'label_print_settings', 'invoice_paper', 'receipt_paper'},
+            }
+            if not any(allows(member, permission) for permission in fields):
+                return error('forbidden', 'Your role cannot edit business settings.', 403)
+            if not isinstance(data, dict):
+                return error('invalid_input', 'Send business settings.')
+            for permission, keys in fields.items():
+                if any(key in data and data[key] != getattr(member.business, key) for key in keys) and not allows(member, permission):
+                    return error('forbidden', 'Your role cannot change these settings.', 403)
             from .label_settings import validate_label_settings
             if 'name' in data:
                 member.business.name = required_text(data, 'name', 'Shop name', 160)
@@ -335,7 +358,9 @@ def business_logo(request, business_id):
     member = current_member(session, business_id) if session else None
     if not member:
         return error('not_found', 'Business profile not found.', 404)
-    if member.role != BusinessMember.OWNER:
+    from .team_policy import allows
+
+    if not allows(member, 'settings.business'):
         return error('forbidden', 'Only the business owner can change the logo.', 403)
     business = member.business
     if request.method == 'POST':
@@ -381,17 +406,60 @@ def employees(request, business_id):
     member = current_member(session, business_id)
     if not member:
         return error('not_found', 'Business profile not found.', 404)
-    if member.role != BusinessMember.OWNER:
-        return error('forbidden', 'Only the business owner can manage employees.', 403)
-    members = BusinessMember.objects.select_related('user').filter(
+    if not any(allows(member, grant) for grant in (TEAM_VIEW, TEAM_ASSIGN, TEAM_SUSPEND, TEAM_INVITE, TEAM_PHONE)):
+        return error('forbidden', 'Your role cannot view the team.', 403)
+    members = BusinessMember.objects.select_related('user', 'team_role').filter(
         business=member.business, role=BusinessMember.EMPLOYEE
     ).order_by('user__first_name', 'id')
     return JsonResponse({'employees': [
         {'id': item.user_id, 'name': item.user.first_name, 'phone': item.user.phone,
          'can_manage_locations': item.can_manage_locations, 'can_post_stock': item.can_post_stock,
-         'can_manage_purchases': item.can_manage_purchases}
+         'can_manage_purchases': item.can_manage_purchases, 'is_active': item.is_active,
+         'team_role_id': item.team_role_id, 'can_manage': can_manage_employee(member, item),
+         'uses_legacy_access': uses_legacy_access(item)}
         for item in members
     ]})
+
+
+@csrf_exempt
+@transaction.atomic
+def employee_status(request, business_id, user_id):
+    if request.method != 'PATCH':
+        return error('method_not_allowed', 'Use PATCH.', 405)
+    session = current_session(request)
+    if not session:
+        return error('unauthorized', 'Please sign in.', 401)
+    Business.objects.select_for_update().filter(pk=business_id).first()
+    actor = current_member(session, business_id)
+    if not actor:
+        return error('forbidden', 'You cannot change employee access.', 403)
+    if not allows(actor, TEAM_SUSPEND):
+        return error('forbidden', 'You cannot change employee access.', 403)
+    try:
+        data = body(request)
+    except ValueError as exc:
+        return error('invalid_input', str(exc))
+    if not isinstance(data, dict) or set(data) != {'is_active'} or type(data['is_active']) is not bool:
+        return error('invalid_input', 'Send is_active as true or false.')
+    target = BusinessMember.objects.select_related('team_role').filter(
+        business_id=business_id, user_id=user_id, role=BusinessMember.EMPLOYEE,
+    ).first()
+    if not target:
+        return error('not_found', 'Employee not found.', 404)
+    if not can_manage_employee(actor, target):
+        return error('forbidden', 'This employee is outside your authority.', 403)
+    if target.is_active != data['is_active']:
+        from audit.models import AuditEvent
+
+        before = target.is_active
+        target.is_active = data['is_active']
+        target.save(update_fields=['is_active'])
+        AuditEvent.objects.create(
+            business_id=business_id, actor=session.user, entity_type='business_member',
+            entity_id=str(target.pk), action='reactivated' if target.is_active else 'suspended',
+            changes={'before': {'is_active': before}, 'after': {'is_active': target.is_active}},
+        )
+    return JsonResponse({'id': user_id, 'is_active': data['is_active']})
 
 
 @csrf_exempt
@@ -411,6 +479,8 @@ def employee_permissions(request, business_id, user_id):
     ).first()
     if not member:
         return error('not_found', 'Employee not found.', 404)
+    if not uses_legacy_access(member):
+        return error('managed_by_role', 'Change this employee’s role instead.', 409)
     try:
         data = body(request)
     except ValueError as exc:
@@ -440,7 +510,9 @@ def inventory_settings(request, business_id):
         return error('not_found', 'Business profile not found.', 404)
     business = member.business
     if request.method == 'PATCH':
-        if member.role != BusinessMember.OWNER:
+        from .team_policy import allows
+
+        if not allows(member, 'settings.inventory'):
             return error('forbidden', 'Only the owner can change inventory settings.', 403)
         try:
             data = body(request)
@@ -451,3 +523,4 @@ def inventory_settings(request, business_id):
         business.expiry_warning_days = data['expiry_warning_days']
         business.save(update_fields=['expiry_warning_days'])
     return JsonResponse({'timezone': business.timezone, 'expiry_warning_days': business.expiry_warning_days})
+from datetime import timedelta

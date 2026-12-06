@@ -7,6 +7,10 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.models import Business, BusinessMember
+from accounts.team_policy import (
+    STOCK_ADJUST, STOCK_LOCATIONS, STOCK_MOVEMENTS, STOCK_RECEIVE, STOCK_TRACKING, STOCK_TRANSFER,
+    STOCK_VIEW, STOCK_WASTE, allows, allows_stock, uses_legacy_access,
+)
 from accounts.views import body, current_member, current_session, error, required_text
 from accounting.services import AccountingError
 from audit.services import differences, record, snapshot
@@ -47,7 +51,7 @@ def permission(request, business_id):
 
 
 def can_manage(member):
-    return member.role == BusinessMember.OWNER or member.can_manage_locations
+    return allows_stock(member, STOCK_LOCATIONS, legacy_flag='can_manage_locations')
 
 
 def parse_location_data(data, creating=False):
@@ -211,7 +215,7 @@ class ManualReceipt(APIView):
         member, problem = permission(request, business_id)
         if problem:
             return problem
-        if member.role != BusinessMember.OWNER and not member.can_post_stock:
+        if not allows_stock(member, STOCK_RECEIVE):
             return error('forbidden', 'You cannot post stock.', 403)
         try:
             command_id = uuid.UUID(request.headers['X-Command-ID'])
@@ -243,9 +247,11 @@ class LocationInventory(APIView):
     permission_classes = []
 
     def get(self, request, business_id, location_id):
-        _, problem = permission(request, business_id)
+        member, problem = permission(request, business_id)
         if problem:
             return problem
+        if not uses_legacy_access(member) and not allows(member, STOCK_VIEW):
+            return error('forbidden', 'Your role cannot view inventory.', 403)
         if not StockLocation.objects.filter(business_id=business_id, pk=location_id).exists():
             return error('not_found', 'Location not found.', 404)
         balances = StockBalance.objects.filter(business_id=business_id, location_id=location_id).select_related('product', 'variant').order_by('product__name')
@@ -260,9 +266,12 @@ class LocationOverview(APIView):
     permission_classes = []
 
     def get(self, request, business_id, location_id):
-        _, problem = permission(request, business_id)
+        member, problem = permission(request, business_id)
         if problem:
             return problem
+        if not uses_legacy_access(member) and not allows(member, STOCK_VIEW):
+            return error('forbidden', 'Your role cannot view inventory.', 403)
+        can_view_cost = uses_legacy_access(member) or allows(member, 'catalog.cost')
         location = StockLocation.objects.filter(business_id=business_id, pk=location_id).first()
         if not location:
             return error('not_found', 'Location not found.', 404)
@@ -295,13 +304,13 @@ class LocationOverview(APIView):
                 'sku': item['sku'], 'name': item['name'], 'unit': item['unit'],
                 'available_quantity': str(item['available']), 'physical_quantity': str(item['physical']),
                 'stock_value': str(item['available'] * price) if price is not None else None,
-                'purchase_cost': str(costs.get(variant_id, Decimal('0'))),
+                **({'purchase_cost': str(costs.get(variant_id, Decimal('0')))} if can_view_cost else {}),
                 'returning_quantity': None, 'shortage_quantity': None,
                 'low_stock': item['available'] <= item['minimum_stock'],
                 'expiring_soon': item['expiring'],
             })
         return JsonResponse({'summary': {
-            'inventory_value': str(sum(costs.values(), Decimal('0'))),
+            **({'inventory_value': str(sum(costs.values(), Decimal('0')))} if can_view_cost else {}),
             'sku_count': len(inventory),
             'low_stock_count': sum(row['low_stock'] for row in inventory),
             'expiring_soon_count': sum(row['expiring_soon'] for row in inventory),
@@ -313,9 +322,11 @@ class LocationMovements(APIView):
     permission_classes = []
 
     def get(self, request, business_id, location_id):
-        _, problem = permission(request, business_id)
+        member, problem = permission(request, business_id)
         if problem:
             return problem
+        if not uses_legacy_access(member) and not allows(member, STOCK_MOVEMENTS):
+            return error('forbidden', 'Your role cannot view stock movements.', 403)
         if not StockLocation.objects.filter(business_id=business_id, pk=location_id).exists():
             return error('not_found', 'Location not found.', 404)
         page_raw = request.query_params.get('page')
@@ -366,11 +377,11 @@ class AdjustmentInput(StockDeductionInput):
     opening_movement_id = serializers.UUIDField(required=False)
 
 
-def stock_command_context(request, business_id, serializer_class):
+def stock_command_context(request, business_id, serializer_class, grant):
     member, problem = permission(request, business_id)
     if problem:
         return None, None, None, problem
-    if member.role != BusinessMember.OWNER and not member.can_post_stock:
+    if not allows_stock(member, grant):
         return None, None, None, error('forbidden', 'You cannot post stock.', 403)
     try:
         command_id = uuid.UUID(request.headers['X-Command-ID'])
@@ -394,7 +405,7 @@ class WasteCommand(APIView):
     permission_classes = []
 
     def post(self, request, business_id):
-        product, values, command_id, problem = stock_command_context(request, business_id, WasteInput)
+        product, values, command_id, problem = stock_command_context(request, business_id, WasteInput, STOCK_WASTE)
         if problem:
             return problem
         try:
@@ -414,7 +425,7 @@ class AdjustmentCommand(APIView):
     permission_classes = []
 
     def post(self, request, business_id):
-        product, values, command_id, problem = stock_command_context(request, business_id, AdjustmentInput)
+        product, values, command_id, problem = stock_command_context(request, business_id, AdjustmentInput, STOCK_ADJUST)
         if problem:
             return problem
         cause = values.get('financial_reason')
@@ -445,7 +456,7 @@ class TransferCommand(APIView):
     permission_classes = []
 
     def post(self, request, business_id):
-        product, values, command_id, problem = stock_command_context(request, business_id, TransferInput)
+        product, values, command_id, problem = stock_command_context(request, business_id, TransferInput, STOCK_TRANSFER)
         if problem:
             return problem
         try:
@@ -495,7 +506,7 @@ class TrackingConversion(APIView):
         member, problem = permission(request, business_id)
         if problem:
             return problem
-        if member.role != BusinessMember.OWNER and not member.can_post_stock:
+        if not allows_stock(member, STOCK_TRACKING):
             return error('forbidden', 'You cannot change stock tracking.', 403)
         try:
             command_id = uuid.UUID(request.headers['X-Command-ID'])
@@ -532,7 +543,7 @@ class BatchSelection(APIView):
         member, problem = permission(request, business_id)
         if problem:
             return problem
-        if member.role != BusinessMember.OWNER and not member.can_post_stock:
+        if not any(allows_stock(member, grant) for grant in (STOCK_WASTE, STOCK_ADJUST, STOCK_TRANSFER, STOCK_RECEIVE)):
             return error('forbidden', 'You cannot select stock batches.', 403)
         product = Product.objects.filter(business_id=business_id, pk=product_id).select_related('business').first()
         if not product:

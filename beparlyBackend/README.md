@@ -70,3 +70,8 @@ Development images use `MEDIA_ROOT` and Django's debug media URL. Production use
 After installing requirements, review and apply migrations with `python manage.py migrate --plan` and `python manage.py migrate`. Run PostgreSQL tests with `python manage.py test accounts products stockkeeper audit`.
 
 Tokens are random, stored only as hashes, expire after 30 days, and are revoked by logout. Phone ownership is not verified in this first flow. Login throttling uses Django's default local cache; configure a shared cache before multi-worker deployment.
+## Team verification
+
+Set `TEAM_SMS_WEBHOOK_URL` and `TEAM_SMS_WEBHOOK_TOKEN` in the backend environment to enable employee invitations and login phone changes. The SMS gateway accepts an HTTPS POST with bearer authentication and JSON fields `to` (Bangladesh E.164 number) and `message`. An installation can instead set `TEAM_SMS_SENDER` to a Python callable accepting the normalized local number and message.
+
+Apply the accounts migrations before exposing the updated app. Existing employees are grouped under **Existing access** roles that preserve their flags. Assign a custom role to switch an employee to explicit permissions. Invitations and phone changes use a one-time code that expires after 30 minutes. Without an SMS gateway, the authorized requester gives the code directly to the employee. Manual handoff does not verify control of the phone number.

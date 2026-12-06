@@ -230,7 +230,7 @@ class QuotationTests(TestCase):
         quote = self.issued()
         change_status(self.business, self.owner, uuid.uuid4(), quote.pk, 'accepted')
         draft = convert(self.business, self.owner, uuid.uuid4(), quote.pk)
-        with self.assertRaisesRegex(QuotationError, 'owner'):
+        with self.assertRaisesRegex(QuotationError, 'cannot revise quoted prices'):
             complete_draft(self.business, self.staff, uuid.uuid4(), draft.pk,
                            {'paid': '39', 'account_id': str(self.cash.pk), 'prices': ['19.00']})
         sale = complete_draft(self.business, self.owner, uuid.uuid4(), draft.pk,

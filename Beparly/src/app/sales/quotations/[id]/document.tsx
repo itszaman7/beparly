@@ -1,5 +1,4 @@
 import { router, useLocalSearchParams, type Href } from 'expo-router';
-import { File, Paths } from 'expo-file-system';
 import * as Print from 'expo-print';
 import { createElement, useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
@@ -7,15 +6,22 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppText as Text } from '@/components/app-text';
 import { useAuth } from '@/features/auth/auth-context';
 import { shareLocalFile } from '@/features/documents/share-local-file';
+import { getAuthorizedPdf } from '@/features/documents/authorized-pdf';
 import { api } from '@/services/api';
 
 export default function QuotationDocument() {
   const { session } = useAuth();
+  const grants = session?.account?.permissions ?? [];
+  const controlled = session?.account?.role !== 'owner' && session?.account?.uses_legacy_access === false;
+  const canPrint = !controlled || grants.includes('quotations.print');
+  const canShare = !controlled || grants.includes('quotations.share');
+  const output = controlled ? canPrint ? 'print' : 'share' : undefined;
   const { id, size, print: printRequested } = useLocalSearchParams<{ id: string; size?: string; print?: string }>();
   const businessId = session?.account?.business.id;
   const paper = size === 'a5' ? 'a5' : 'a4';
-  const documentKey = `${businessId}:${id}:${paper}`;
-  const [loaded, setLoaded] = useState({ key: '', uri: '' });
+  const revision = session?.account?.permission_revision;
+  const documentKey = `${session?.user.id}:${businessId}:${revision}:${id}:${paper}`;
+  const [loaded, setLoaded] = useState({ key: '', uri: '', offline: false });
   const [issue, setIssue] = useState({ key: '', message: '' });
   const [busy, setBusy] = useState(false);
   const autoPrinted = useRef(false);
@@ -29,7 +35,7 @@ export default function QuotationDocument() {
     let objectUrl = '';
     autoPrinted.current = false;
     webBlob.current = null;
-    const url = api.quotationDocumentUrl(businessId, id, paper);
+    const url = api.quotationDocumentUrl(businessId, id, paper, output);
     if (Platform.OS === 'web') {
       void fetch(url, { headers: { Authorization: `Bearer ${session.token}` } })
         .then((response) => response.ok ? response.blob() : Promise.reject(new Error('Could not load quotation PDF.')))
@@ -37,13 +43,14 @@ export default function QuotationDocument() {
           if (cancelled) return;
           webBlob.current = blob;
           objectUrl = URL.createObjectURL(blob);
-          setLoaded({ key: documentKey, uri: objectUrl });
+          setLoaded({ key: documentKey, uri: objectUrl, offline: false });
         })
         .catch((problem) => { if (!cancelled) setIssue({ key: documentKey, message: problem instanceof Error ? problem.message : 'Could not load quotation PDF.' }); });
     } else {
-      const file = new File(Paths.cache, `${id}-${paper}-${Date.now()}.pdf`);
-      void File.downloadFileAsync(url, file, { headers: { Authorization: `Bearer ${session.token}` } })
-        .then((downloaded) => { if (!cancelled) setLoaded({ key: documentKey, uri: downloaded.uri }); })
+      const scope = revision && canPrint && /^[a-f0-9-]{36}$/i.test(id)
+        ? { user: session.user.id, business: businessId, revision, key: `quote-${id}-${paper}` } : undefined;
+      void getAuthorizedPdf(url, session.token, scope)
+        .then((downloaded) => { if (!cancelled) setLoaded({ key: documentKey, ...downloaded }); })
         .catch((problem) => { if (!cancelled) setIssue({ key: documentKey, message: problem instanceof Error ? problem.message : 'Could not load quotation PDF.' }); });
     }
     return () => {
@@ -51,10 +58,10 @@ export default function QuotationDocument() {
       webBlob.current = null;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [session, businessId, id, paper, documentKey]);
+  }, [session, businessId, id, paper, documentKey, output, canPrint, revision]);
 
   function downloadWeb() {
-    if (!source) return;
+    if (!source || !canShare || loaded.offline) return;
     const link = document.createElement('a');
     link.href = source;
     link.download = `quotation-${id}-${paper}.pdf`;
@@ -64,7 +71,7 @@ export default function QuotationDocument() {
   }
 
   async function share() {
-    if (!source || busy) return;
+    if (!source || busy || !canShare || loaded.offline) return;
     setBusy(true);
     setIssue({ key: documentKey, message: '' });
     try {
@@ -90,7 +97,7 @@ export default function QuotationDocument() {
   }
 
   async function printPdf() {
-    if (!source || busy) return;
+    if (!source || busy || !canPrint) return;
     setIssue({ key: documentKey, message: '' });
     if (Platform.OS === 'web') {
       const pdfWindow = window.open(source, '_blank');
@@ -122,7 +129,11 @@ export default function QuotationDocument() {
     {error ? <Text style={styles.error}>{error}</Text> : null}
     {!source && !error ? <Text>Loading PDF…</Text> : null}
     {source ? (Platform.OS === 'web' ? <View style={styles.preview}>{createElement('iframe', { src: source, title: 'Quotation PDF', style: { width: '100%', height: '100%', border: 0 } })}</View> : <Text style={styles.ready}>PDF ready to print or share.</Text>) : null}
-    {source ? <View style={styles.actions}><Pressable accessibilityRole="button" style={styles.button} onPress={() => void printPdf()} disabled={busy}><Text style={styles.buttonText}>{Platform.OS === 'web' ? 'Open PDF to print' : `Print ${paper.toUpperCase()}`}</Text></Pressable><Pressable accessibilityRole="button" style={styles.button} onPress={() => void share()} disabled={busy}><Text style={styles.buttonText}>{busy ? 'Working…' : 'Share PDF'}</Text></Pressable></View> : null}
+    {source ? <View style={styles.actions}>
+      {canPrint && <Pressable accessibilityRole="button" style={styles.button} onPress={() => void printPdf()} disabled={busy}><Text style={styles.buttonText}>{Platform.OS === 'web' ? 'Open PDF to print' : `Print ${paper.toUpperCase()}`}</Text></Pressable>}
+      {canShare && !loaded.offline && <Pressable accessibilityRole="button" style={styles.button} onPress={() => void share()} disabled={busy}><Text style={styles.buttonText}>{busy ? 'Working…' : 'Share PDF'}</Text></Pressable>}
+      {loaded.offline && <Text>Saved copy. Reconnect to share or check for updates.</Text>}
+    </View> : null}
   </View></SafeAreaView>;
 }
 

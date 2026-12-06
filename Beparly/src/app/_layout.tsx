@@ -48,7 +48,7 @@ function Navigation() {
     if (restoring || restoreError || !rootNavigationState?.key) return;
     const authRoute = segments[0] === 'sign-in' || segments[0] === 'register';
     if (!session && !authRoute) void router.replace('/sign-in');
-    if (session && authRoute) void router.replace('/');
+    if (session && segments[0] === 'sign-in') void router.replace('/');
   }, [restoreError, restoring, rootNavigationState?.key, session, segments]);
   const showLoading = (!fontsLoaded && !fontError) || restoring;
   return (

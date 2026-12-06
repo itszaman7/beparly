@@ -14,6 +14,7 @@ from rest_framework import serializers
 from rest_framework.parsers import MultiPartParser
 from rest_framework.views import APIView
 
+from accounts.team_policy import CATALOG_PERMISSIONS, STOCK_RECEIVE, allows, allows_stock, uses_legacy_access
 from accounts.views import current_member, current_session, error
 from accounts.models import BusinessMember
 
@@ -79,7 +80,7 @@ class BarcodeLookupView(APIView):
                 Q(batch__isnull=True) | Q(batch__expires_on__isnull=True) |
                 Q(batch__expires_on__gte=business_today(variant.product.business)))
         available = balances.aggregate(total=Sum('quantity'))['total'] or 0
-        return JsonResponse({'target': {
+        return catalog_response(request, business_id, {'target': {
             'product_id': str(variant.product_id), 'variant_id': str(variant.pk),
             'product_type': variant.product.product_type, 'sellable_stock': str(available),
             'product_name': variant.product.name, 'variant_name': variant.label,
@@ -98,7 +99,7 @@ class ProductBarcodeLabelView(APIView):
 
     def post(self, request, business_id, product_id):
         """Assign a missing legacy barcode without changing an existing identity."""
-        _, problem = access(request, business_id)
+        _, problem = access(request, business_id, 'catalog.barcode')
         if problem:
             return problem
         if not isinstance(request.data, dict):
@@ -131,7 +132,7 @@ class ProductBarcodeLabelView(APIView):
                                entity_type='package', entity_id=unit.pk, subject=unit.name,
                                product_id=product.pk, action='updated',
                                changes={'barcode': {'before': '', 'after': code}})
-                    return JsonResponse({'barcode': unit.barcode})
+                    return catalog_response(request, business_id, {'barcode': unit.barcode})
                 if variant.is_default:
                     code = product.barcode.strip() or variant.barcode.strip() or generated_barcode(product.pk)
                     assert_barcode_available(business_id, code, product_id=product.pk, variant_id=variant.pk)
@@ -146,7 +147,7 @@ class ProductBarcodeLabelView(APIView):
                     if variant.barcode != code:
                         variant.barcode = code
                         variant.save(update_fields=['barcode', 'updated_at'])
-                    return JsonResponse({'barcode': code})
+                    return catalog_response(request, business_id, {'barcode': code})
                 if not variant.barcode.strip():
                     code = generated_barcode(variant.pk)
                     assert_barcode_available(business_id, code, variant_id=variant.pk)
@@ -156,14 +157,14 @@ class ProductBarcodeLabelView(APIView):
                            entity_type='variant', entity_id=variant.pk, subject=variant.label,
                            product_id=product.pk, action='updated',
                            changes={'barcode': {'before': '', 'after': code}})
-                return JsonResponse({'barcode': variant.barcode})
+                return catalog_response(request, business_id, {'barcode': variant.barcode})
         except BarcodeConflict as exc:
             return error('duplicate_barcode', str(exc), 409)
         except IntegrityError:
             return error('duplicate_barcode', 'Generated barcode already exists.', 409)
 
     def get(self, request, business_id, product_id):
-        _, problem = access(request, business_id)
+        _, problem = access(request, business_id, {'print': 'catalog.print', 'share': 'catalog.share'}.get(request.query_params.get('output'), 'catalog.print'))
         if problem:
             return problem
         product = Product.objects.filter(business_id=business_id, pk=product_id).first()
@@ -223,7 +224,7 @@ class PurchaseCatalogView(APIView):
         else:
             rows = rows.order_by('product__name', 'label', 'pk')
         found = list(rows[(page - 1) * 30:page * 30 + 1])
-        return JsonResponse({'items': [{
+        return catalog_response(request, business_id, {'items': [{
             'product_id': str(row.product_id), 'variant_id': str(row.pk), 'name': row.product.name,
             'variant_label': row.label, 'sku': row.sku, 'barcode': row.barcode,
             'package_barcode_match': bool(row.package_barcode_match) if search else False,
@@ -248,14 +249,55 @@ class OpeningSerializer(serializers.Serializer):
         return attrs
 
 
-def access(request, business_id):
+def access(request, business_id, permission=None):
     session = current_session(request)
     if not session:
         return None, error('unauthorized', 'Please sign in.', 401)
     member = current_member(session, business_id)
     if not member:
         return None, error('not_found', 'Business profile not found.', 404)
+    if permission and not uses_legacy_access(member) and not allows(member, permission):
+        return None, error('forbidden', 'Your role cannot change this catalog record.', 403)
+    if not permission and not uses_legacy_access(member) and not any(allows(member, grant) for grant in (
+        *CATALOG_PERMISSIONS, 'sales.post', 'quotations.draft', 'purchases.draft',
+        'stock.receive', 'stock.adjust', 'stock.transfer', 'stock.waste', 'stock.tracking',
+    )):
+        return None, error('forbidden', 'Your role cannot view the catalog.', 403)
+    request.catalog_member = member
     return member, None
+
+
+CATALOG_COST_FIELDS = {
+    'purchase_price', 'purchase_cost', 'unit_cost', 'inventory_cost', 'inventory_value',
+    'last_purchase_cost', 'default_purchase_cost', 'cost', 'cost_layers',
+}
+
+
+def without_costs(value):
+    if isinstance(value, dict):
+        return {key: without_costs(item) for key, item in value.items() if key not in CATALOG_COST_FIELDS}
+    if isinstance(value, list):
+        return [without_costs(item) for item in value]
+    return value
+
+
+def catalog_response(request, business_id, data, **kwargs):
+    member = request.catalog_member
+    if not uses_legacy_access(member) and not allows(member, 'catalog.cost'):
+        data = without_costs(data)
+    return JsonResponse(data, **kwargs)
+
+
+def may_change_catalog_fields(member, instance, values):
+    if uses_legacy_access(member):
+        return True
+    if 'is_active' in values and values['is_active'] != getattr(instance, 'is_active', True):
+        if not allows(member, 'catalog.archive'):
+            return False
+    return allows(member, 'catalog.prices') or not any(
+        field in values and values[field] != getattr(instance, field, None)
+        for field in ('purchase_price', 'retail_price', 'wholesale_price', 'selling_price')
+    )
 
 
 def invalid(serializer):
@@ -301,7 +343,7 @@ class CatalogSummaryView(APIView):
         if problem:
             return problem
         active = catalog_stock(business_id).filter(is_active=True)
-        return JsonResponse({'active_products': active.count(),
+        return catalog_response(request, business_id, {'active_products': active.count(),
                              'low_stock': active.filter(minimum_stock__gt=0, sellable_sum__gt=0,
                                                         sellable_sum__lte=F('minimum_stock')).count(),
                              'out_of_stock': active.filter(sellable_sum__lte=0).count()})
@@ -312,7 +354,7 @@ class ProductMovementsView(APIView):
     permission_classes = []
 
     def get(self, request, business_id, product_id):
-        _, problem = access(request, business_id)
+        _, problem = access(request, business_id, 'stock.movements')
         if problem:
             return problem
         if not Product.objects.filter(business_id=business_id, pk=product_id).exists():
@@ -329,7 +371,7 @@ class ProductMovementsView(APIView):
             movements = movements.filter(type='opening')[:100]
         else:
             movements = movements[:20]
-        return JsonResponse({'movements': [{
+        return catalog_response(request, business_id, {'movements': [{
             'id': str(row.id), 'variant_id': str(row.variant_id), 'type': row.type, 'quantity_change': str(row.quantity_change),
             'location': row.location.name, 'location_id': row.location_id,
             'batch': row.batch.lot_code if row.batch_id else None, 'batch_id': str(row.batch_id) if row.batch_id else None,
@@ -407,11 +449,11 @@ class CatalogView(APIView):
             return error('invalid_input', 'Choose a valid sort order.')
         query = query.order_by(*ordering[sort])
         rows = list(query[(page - 1) * 30:page * 30 + 1].prefetch_related('variants', 'balances__variant', 'balances__batch'))
-        return JsonResponse({'products': ProductListSerializer(rows[:30], many=True, context={'location_id': location_id}).data,
+        return catalog_response(request, business_id, {'products': ProductListSerializer(rows[:30], many=True, context={'location_id': location_id}).data,
                              'next_page': page + 1 if len(rows) > 30 else None})
 
     def post(self, request, business_id):
-        member, problem = access(request, business_id)
+        member, problem = access(request, business_id, 'catalog.create')
         if problem:
             return problem
         try:
@@ -430,7 +472,7 @@ class CatalogView(APIView):
         opening_serializer = OpeningSerializer(data=opening) if opening is not None else None
         if opening_serializer and not opening_serializer.is_valid():
             return invalid(opening_serializer)
-        if opening_serializer and opening_serializer.validated_data['quantity'] > 0 and member.role != BusinessMember.OWNER and not member.can_post_stock:
+        if opening_serializer and opening_serializer.validated_data['quantity'] > 0 and not allows_stock(member, STOCK_RECEIVE):
             return error('forbidden', 'You cannot post opening stock.', 403)
         serializer = ProductSerializer(data=payload, context={'business_id': business_id})
         if not serializer.is_valid():
@@ -441,7 +483,7 @@ class CatalogView(APIView):
                 Business.objects.select_for_update().get(pk=business_id)
                 prior = CatalogCommand.objects.filter(business_id=business_id, command_id=command_id).select_related('product').first()
                 if prior:
-                    return JsonResponse({'product': ProductSerializer(prior.product).data})
+                    return catalog_response(request, business_id, {'product': ProductSerializer(prior.product).data})
                 product = serializer.save()
                 if is_variant:
                     attributes = make_attributes(product, attribute_data)
@@ -465,7 +507,7 @@ class CatalogView(APIView):
                             opening_input = OpeningSerializer(data=stock)
                             opening_input.is_valid(raise_exception=True)
                             if opening_input.validated_data['quantity'] > 0:
-                                if member.role != BusinessMember.OWNER and not member.can_post_stock:
+                                if not allows_stock(member, STOCK_RECEIVE):
                                     raise serializers.ValidationError({'opening_stock': 'You cannot post opening stock.'})
                                 from stockkeeper.services import receive, validate_location
                                 values = opening_input.validated_data
@@ -511,9 +553,9 @@ class CatalogView(APIView):
         except IntegrityError:
             prior = CatalogCommand.objects.filter(business_id=business_id, command_id=command_id).select_related('product').first()
             if prior:
-                return JsonResponse({'product': ProductSerializer(prior.product).data})
+                return catalog_response(request, business_id, {'product': ProductSerializer(prior.product).data})
             return error('duplicate_product', 'SKU or barcode already exists in this business.', 409)
-        return JsonResponse({'product': ProductSerializer(product).data}, status=201)
+        return catalog_response(request, business_id, {'product': ProductSerializer(product).data}, status=201)
 
 
 class ProductDetailView(APIView):
@@ -534,10 +576,10 @@ class ProductDetailView(APIView):
         result = {'product': ProductSerializer(product).data, 'stock': stock_summary(product)}
         if product.product_type == 'variant':
             result['variants'] = ProductVariantSerializer(product.variants.filter(is_default=False), many=True).data
-        return JsonResponse(result)
+        return catalog_response(request, business_id, result)
 
     def patch(self, request, business_id, product_id):
-        _, problem = access(request, business_id)
+        member, problem = access(request, business_id, 'catalog.edit')
         if problem:
             return problem
         try:
@@ -557,11 +599,13 @@ class ProductDetailView(APIView):
                         if prior.product_id != product.pk:
                             return error('duplicate_command', 'This command ID was already used.', 409)
                         product.refresh_from_db()
-                        return JsonResponse({'product': ProductSerializer(product).data})
+                        return catalog_response(request, business_id, {'product': ProductSerializer(product).data})
                 product = Product.objects.select_for_update().get(pk=product.pk)
                 serializer = ProductSerializer(product, data=request.data, partial=True, context={'business_id': business_id})
                 if not serializer.is_valid():
                     return invalid(serializer)
+                if not may_change_catalog_fields(member, product, serializer.validated_data):
+                    return error('forbidden', 'Your role cannot change prices or archive this product.', 403)
                 before = snapshot(product, PRODUCT_FIELDS)
                 product = serializer.save()
                 assert_barcode_available(business_id, product.barcode, product_id=product.pk)
@@ -581,7 +625,7 @@ class ProductDetailView(APIView):
             return error('duplicate_barcode', str(exc), 409)
         except IntegrityError:
             return error('duplicate_product', 'SKU or barcode already exists in this business.', 409)
-        return JsonResponse({'product': ProductSerializer(product).data})
+        return catalog_response(request, business_id, {'product': ProductSerializer(product).data})
 
 
 class CategoryView(APIView):
@@ -593,10 +637,10 @@ class CategoryView(APIView):
         if problem:
             return problem
         categories = Category.objects.filter(business_id=business_id).order_by('name', 'id')
-        return JsonResponse({'categories': CategorySerializer(categories, many=True).data})
+        return catalog_response(request, business_id, {'categories': CategorySerializer(categories, many=True).data})
 
     def post(self, request, business_id):
-        _, problem = access(request, business_id)
+        _, problem = access(request, business_id, 'catalog.categories')
         if problem:
             return problem
         serializer = CategorySerializer(data=request.data, context={'business_id': business_id})
@@ -610,7 +654,7 @@ class CategoryView(APIView):
                        changes={'after': snapshot(category, CATEGORY_FIELDS)})
         except IntegrityError:
             return error('duplicate_category', 'A category with this name already exists under this parent.', 409)
-        return JsonResponse({'category': CategorySerializer(category).data}, status=201)
+        return catalog_response(request, business_id, {'category': CategorySerializer(category).data}, status=201)
 
 
 class CategoryDetailView(APIView):
@@ -618,7 +662,7 @@ class CategoryDetailView(APIView):
     permission_classes = []
 
     def patch(self, request, business_id, category_id):
-        _, problem = access(request, business_id)
+        _, problem = access(request, business_id, 'catalog.categories')
         if problem:
             return problem
         category = Category.objects.filter(business_id=business_id, pk=category_id).first()
@@ -640,7 +684,7 @@ class CategoryDetailView(APIView):
                            entity_type='category', entity_id=category.pk, subject=category.name, action='updated', changes=changes)
         except IntegrityError:
             return error('duplicate_category', 'A category with this name already exists under this parent.', 409)
-        return JsonResponse({'category': CategorySerializer(category).data})
+        return catalog_response(request, business_id, {'category': CategorySerializer(category).data})
 
 
 class ProductImageView(APIView):
@@ -649,7 +693,7 @@ class ProductImageView(APIView):
     parser_classes = [MultiPartParser]
 
     def post(self, request, business_id, product_id):
-        _, problem = access(request, business_id)
+        _, problem = access(request, business_id, 'catalog.edit')
         if problem:
             return problem
         product = Product.objects.filter(business_id=business_id, pk=product_id).first()
@@ -663,7 +707,7 @@ class ProductImageView(APIView):
                 return error('invalid_command', 'Use a valid photo command ID.')
             from media_library.models import MediaAsset
             if MediaAsset.objects.filter(business_id=business_id, upload_command_id=command_id).exists():
-                return JsonResponse({'product': ProductSerializer(product).data})
+                return catalog_response(request, business_id, {'product': ProductSerializer(product).data})
         upload = request.FILES.get('image')
         if not upload or upload.size > 5 * 1024 * 1024:
             return error('invalid_image', 'Choose an image smaller than 5 MB.')
@@ -700,10 +744,10 @@ class ProductImageView(APIView):
         except Exception:
             default_storage.delete(key)
             raise
-        return JsonResponse({'product': ProductSerializer(product).data})
+        return catalog_response(request, business_id, {'product': ProductSerializer(product).data})
 
     def delete(self, request, business_id, product_id):
-        _, problem = access(request, business_id)
+        _, problem = access(request, business_id, 'catalog.edit')
         if problem:
             return problem
         product = Product.objects.filter(business_id=business_id, pk=product_id).first()
@@ -719,7 +763,7 @@ class ProductImageView(APIView):
                        entity_type='product', entity_id=product.pk, subject=product.name, product_id=product.pk,
                        action='image_removed', changes={'image': {'before': True, 'after': False}})
                 transaction.on_commit(lambda: delete_unreferenced_image(old))
-        return JsonResponse({'product': ProductSerializer(product).data})
+        return catalog_response(request, business_id, {'product': ProductSerializer(product).data})
 
 
 class ProductUnitsView(APIView):
@@ -741,10 +785,10 @@ class ProductUnitsView(APIView):
             variant = resolve_variant(product, request.query_params.get('variant_id'))
         except StockError as exc:
             return error('invalid_variant', str(exc), 409)
-        return JsonResponse({'base_unit': variant.base_unit, 'variant_id': str(variant.pk), 'units': ProductUnitSerializer(variant.packages.order_by('name'), many=True).data})
+        return catalog_response(request, business_id, {'base_unit': variant.base_unit, 'variant_id': str(variant.pk), 'units': ProductUnitSerializer(variant.packages.order_by('name'), many=True).data})
 
     def post(self, request, business_id, product_id):
-        _, problem = access(request, business_id)
+        _, problem = access(request, business_id, 'catalog.packaging')
         if problem:
             return problem
         product = self.product(business_id, product_id)
@@ -771,7 +815,7 @@ class ProductUnitsView(APIView):
             return error('duplicate_barcode', str(exc), 409)
         except IntegrityError:
             return error('duplicate_unit', 'This package name already exists.', 409)
-        return JsonResponse({'unit': ProductUnitSerializer(unit).data}, status=201)
+        return catalog_response(request, business_id, {'unit': ProductUnitSerializer(unit).data}, status=201)
 
 
 class ProductUnitDetailView(APIView):
@@ -779,7 +823,7 @@ class ProductUnitDetailView(APIView):
     permission_classes = []
 
     def patch(self, request, business_id, product_id, unit_id):
-        _, problem = access(request, business_id)
+        member, problem = access(request, business_id, 'catalog.packaging')
         if problem:
             return problem
         unit = ProductUnit.objects.filter(product__business_id=business_id, product_id=product_id, pk=unit_id).first()
@@ -788,6 +832,8 @@ class ProductUnitDetailView(APIView):
         serializer = ProductUnitSerializer(unit, data=request.data, partial=True)
         if not serializer.is_valid():
             return invalid(serializer)
+        if not may_change_catalog_fields(member, unit, serializer.validated_data):
+            return error('forbidden', 'Your role cannot change package prices or archive packages.', 403)
         try:
             with transaction.atomic():
                 from accounts.models import Business
@@ -804,7 +850,7 @@ class ProductUnitDetailView(APIView):
             return error('duplicate_barcode', str(exc), 409)
         except IntegrityError:
             return error('duplicate_unit', 'This package name already exists.', 409)
-        return JsonResponse({'unit': serializer.data})
+        return catalog_response(request, business_id, {'unit': serializer.data})
 
 
 class ProductBatchesView(APIView):
@@ -836,10 +882,10 @@ class ProductBatchesView(APIView):
                     'location_id': row.location_id if row else None, 'location': row.location.name if row else '',
                     'physical': str(physical), 'sellable': str(physical if status != 'expired' else 0),
                     'status': status})
-        return JsonResponse({'batches': records})
+        return catalog_response(request, business_id, {'batches': records})
 
     def post(self, request, business_id, product_id):
-        _, problem = access(request, business_id)
+        _, problem = access(request, business_id, 'catalog.batches')
         if problem:
             return problem
         product = Product.objects.filter(business_id=business_id, pk=product_id).first()
@@ -865,7 +911,7 @@ class ProductBatchesView(APIView):
                        action='created', changes={'after': snapshot(batch, BATCH_FIELDS)})
         except IntegrityError:
             return error('duplicate_batch', 'This lot and expiry date already exist.', 409)
-        return JsonResponse({'batch': StockBatchSerializer(batch).data}, status=201)
+        return catalog_response(request, business_id, {'batch': StockBatchSerializer(batch).data}, status=201)
 
 
 class ProductAttributesView(APIView):
@@ -879,12 +925,12 @@ class ProductAttributesView(APIView):
         if not Product.objects.filter(business_id=business_id, pk=product_id).exists():
             return error('not_found', 'Product not found.', 404)
         attributes = ProductAttribute.objects.filter(product_id=product_id).prefetch_related('values')
-        return JsonResponse({'attributes': [{'id': str(item.pk), 'name': item.name,
+        return catalog_response(request, business_id, {'attributes': [{'id': str(item.pk), 'name': item.name,
             'values': [{'id': str(value.pk), 'value': value.value} for value in item.values.all()]}
             for item in attributes]})
 
     def post(self, request, business_id, product_id):
-        _, problem = access(request, business_id)
+        _, problem = access(request, business_id, 'catalog.variants')
         if problem:
             return problem
         product = Product.objects.filter(business_id=business_id, pk=product_id, product_type='variant').first()
@@ -904,7 +950,7 @@ class ProductAttributesView(APIView):
             return JsonResponse({'error': {'code': 'invalid_input', 'message': 'Check attribute fields.', 'fields': exc.detail}}, status=400)
         except IntegrityError:
             return error('duplicate_attribute', 'Attribute already exists.', 409)
-        return JsonResponse({'attribute': {'id': str(attribute.pk), 'name': attribute.name}}, status=201)
+        return catalog_response(request, business_id, {'attribute': {'id': str(attribute.pk), 'name': attribute.name}}, status=201)
 
 
 class ProductAttributeDetailView(APIView):
@@ -912,7 +958,7 @@ class ProductAttributeDetailView(APIView):
     permission_classes = []
 
     def patch(self, request, business_id, product_id, attribute_id):
-        _, problem = access(request, business_id)
+        _, problem = access(request, business_id, 'catalog.variants')
         if problem:
             return problem
         attribute = ProductAttribute.objects.filter(product__business_id=business_id, product_id=product_id, pk=attribute_id).first()
@@ -928,7 +974,7 @@ class ProductAttributeDetailView(APIView):
                        product_id=product_id, action='created', changes={'attribute': attribute.name})
         except IntegrityError:
             return error('duplicate_value', 'Allowed value already exists.', 409)
-        return JsonResponse({'value': {'id': str(value.pk), 'value': value.value}})
+        return catalog_response(request, business_id, {'value': {'id': str(value.pk), 'value': value.value}})
 
 
 class ProductVariantsView(APIView):
@@ -942,11 +988,11 @@ class ProductVariantsView(APIView):
         product = Product.objects.filter(business_id=business_id, pk=product_id).first()
         if not product:
             return error('not_found', 'Product not found.', 404)
-        return JsonResponse({'variants': ProductVariantSerializer(
+        return catalog_response(request, business_id, {'variants': ProductVariantSerializer(
             product.variants.filter(is_default=False).order_by('label'), many=True).data})
 
     def post(self, request, business_id, product_id):
-        _, problem = access(request, business_id)
+        _, problem = access(request, business_id, 'catalog.variants')
         if problem:
             return problem
         try:
@@ -964,7 +1010,7 @@ class ProductVariantsView(APIView):
                 if prior:
                     variant = product.variants.filter(id=request.data.get('id')).first()
                     if variant:
-                        return JsonResponse({'variant': ProductVariantSerializer(variant).data})
+                        return catalog_response(request, business_id, {'variant': ProductVariantSerializer(variant).data})
                     return error('duplicate_command', 'This command ID was already used.', 409)
                 attributes = {item.name.casefold(): (item, {value.value.casefold(): value for value in item.values.all()})
                               for item in product.attributes.prefetch_related('values')}
@@ -984,7 +1030,7 @@ class ProductVariantsView(APIView):
             return error('duplicate_barcode', str(exc), 409)
         except IntegrityError:
             return error('duplicate_variant', 'SKU, barcode or combination already exists.', 409)
-        return JsonResponse({'variant': ProductVariantSerializer(variant).data}, status=201)
+        return catalog_response(request, business_id, {'variant': ProductVariantSerializer(variant).data}, status=201)
 
 
 class ProductVariantDetailView(APIView):
@@ -1003,11 +1049,11 @@ class ProductVariantDetailView(APIView):
         if not variant:
             return error('not_found', 'Variant not found.', 404)
         from stockkeeper.services import stock_summary
-        return JsonResponse({'variant': ProductVariantSerializer(variant).data,
+        return catalog_response(request, business_id, {'variant': ProductVariantSerializer(variant).data,
                              'product_id': str(product_id), 'stock': stock_summary(variant.product, variant)})
 
     def patch(self, request, business_id, product_id, variant_id):
-        _, problem = access(request, business_id)
+        member, problem = access(request, business_id, 'catalog.variants')
         if problem:
             return problem
         variant = self.get_variant(business_id, product_id, variant_id)
@@ -1018,6 +1064,8 @@ class ProductVariantDetailView(APIView):
         serializer = ProductVariantSerializer(variant, data=request.data, partial=True)
         if not serializer.is_valid():
             return invalid(serializer)
+        if not may_change_catalog_fields(member, variant, serializer.validated_data):
+            return error('forbidden', 'Your role cannot change variant prices or archive variants.', 403)
         from stockkeeper.models import StockBalance
         if 'base_unit' in request.data and StockMovement.objects.filter(variant=variant).exists():
             return error('invalid_unit', 'Historical stock uses this base unit.', 409)
@@ -1044,7 +1092,7 @@ class ProductVariantDetailView(APIView):
             return error('duplicate_barcode', str(exc), 409)
         except IntegrityError:
             return error('duplicate_variant', 'SKU or barcode already exists.', 409)
-        return JsonResponse({'variant': ProductVariantSerializer(variant).data})
+        return catalog_response(request, business_id, {'variant': ProductVariantSerializer(variant).data})
 
 
 class VariantBatchesView(APIView):
@@ -1058,7 +1106,7 @@ class VariantBatchesView(APIView):
         variant = ProductVariant.objects.filter(business_id=business_id, product_id=product_id, pk=variant_id, is_default=False).first()
         if not variant:
             return error('not_found', 'Variant not found.', 404)
-        return JsonResponse({'batches': StockBatchSerializer(variant.batches.order_by('created_at'), many=True).data})
+        return catalog_response(request, business_id, {'batches': StockBatchSerializer(variant.batches.order_by('created_at'), many=True).data})
 
 
 class VariantMovementsView(APIView):
@@ -1066,14 +1114,14 @@ class VariantMovementsView(APIView):
     permission_classes = []
 
     def get(self, request, business_id, product_id, variant_id):
-        _, problem = access(request, business_id)
+        _, problem = access(request, business_id, 'stock.movements')
         if problem:
             return problem
         if not ProductVariant.objects.filter(business_id=business_id, product_id=product_id, pk=variant_id, is_default=False).exists():
             return error('not_found', 'Variant not found.', 404)
         movements = StockMovement.objects.filter(business_id=business_id, product_id=product_id,
             variant_id=variant_id).select_related('location', 'batch').order_by('-created_at', '-id')[:50]
-        return JsonResponse({'movements': [{'id': str(row.pk), 'product_id': str(product_id),
+        return catalog_response(request, business_id, {'movements': [{'id': str(row.pk), 'product_id': str(product_id),
             'variant_id': str(variant_id), 'type': row.type, 'quantity_change': str(row.quantity_change),
             'location': row.location.name, 'batch': row.batch.lot_code if row.batch_id else None,
             'reason': row.reason, 'created_at': row.created_at.isoformat()} for row in movements]})

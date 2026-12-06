@@ -114,6 +114,8 @@ export function ManualStockScreen() {
   }
   async function save() {
     if (!token || !businessId || !locationId || !selected || !/^\d+(\.\d{1,3})?$/.test(quantity) || Number(quantity) <= 0 || !reason.trim()) { toast.error('Choose a product and location, then enter quantity and reason.'); return; }
+    if (session?.account?.role === 'employee' && session.account.uses_legacy_access === false
+        && !session.account.permissions?.includes('stock.adjust')) { toast.error('Your role cannot adjust stock.'); return; }
     if (product?.product_type === 'variant' && !selectedVariant) { toast.error('Choose a variant.'); return; }
     if (!financialReason) { toast.error('Choose why the stock changed.'); return; }
     if (increase && (!/^\d+(\.\d{1,4})?$/.test(unitCost) || Number(unitCost) < 0)) { toast.error('Enter the actual cost per base unit.'); return; }
@@ -124,7 +126,7 @@ export function ManualStockScreen() {
     const command = uuid();
     try { await api.adjustment(token, businessId, payload, command); toast.success(increase ? 'Stock added.' : 'Stock reduced.'); leaveStockScreen(id); }
     catch (cause) { if (cause instanceof ApiError && cause.status === 0) {
-      try { await queueStock(command, businessId, 'adjustment', payload, baseQuantity(quantity, unitId, units)); toast.info('Stock change pending sync.'); leaveStockScreen(id); }
+      try { await queueStock(session?.user.id ?? 0, command, businessId, 'adjustment', payload, baseQuantity(quantity, unitId, units)); toast.info('Stock change pending sync.'); leaveStockScreen(id); }
       catch (storageError) { toast.error(storageError instanceof Error ? storageError.message : 'Could not save offline.'); }
     } else toast.error(cause instanceof Error ? cause.message : 'Could not post stock.'); }
     finally { setBusy(false); }
@@ -210,6 +212,8 @@ export function StockActionScreen({ kind }: { kind: 'waste' | 'transfer' }) {
   const toggleChoice = (choice: typeof openChoice) => setOpenChoice((current) => current === choice ? null : choice);
   async function save() {
     if (!token || !businessId || !selected || !source || product?.product_type === 'variant' && !selectedVariant || !/^\d+(\.\d{1,3})?$/.test(quantity) || Number(quantity) <= 0 || activeVariant?.tracking_mode !== 'simple' && !batchId || kind === 'transfer' && (!destination || destination === source)) { toast.error('Choose product, variant, location, batch if needed, and a valid quantity.'); return; }
+    if (session?.account?.role === 'employee' && session.account.uses_legacy_access === false
+        && !session.account.permissions?.includes(`stock.${kind}`)) { toast.error('Your role cannot make this stock change.'); return; }
     setBusy(true);
     const command = uuid();
     try {
@@ -220,7 +224,7 @@ export function StockActionScreen({ kind }: { kind: 'waste' | 'transfer' }) {
       leaveStockScreen(id);
     } catch (cause) { if (cause instanceof ApiError && cause.status === 0) {
       try { const common = { product_id: selected, ...(selectedVariant ? { variant_id: selectedVariant } : {}), location_id: source, quantity, ...(batchId ? { batch_id: batchId } : {}), ...(unitId ? { unit_id: unitId } : {}) };
-        await queueStock(command, businessId, kind, kind === 'waste' ? { ...common, reason } : { ...common, destination_id: destination }, baseQuantity(quantity, unitId, units));
+        await queueStock(session?.user.id ?? 0, command, businessId, kind, kind === 'waste' ? { ...common, reason } : { ...common, destination_id: destination }, baseQuantity(quantity, unitId, units));
         toast.info('Stock change pending sync.'); leaveStockScreen(id);
       } catch (storageError) { toast.error(storageError instanceof Error ? storageError.message : 'Could not save offline.'); }
     } else toast.error(cause instanceof Error ? cause.message : 'Could not post stock change.'); }

@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppSymbol } from '@/components/app-symbol';
 import { AppText as Text } from '@/components/app-text';
 import { useAuth } from '@/features/auth/auth-context';
+import { canReadReport } from '@/features/reports/access';
 import { reportGroups, reportItems, type ReportGroup } from '@/features/reports/catalog';
 import { businessToday, periodStart } from '@/features/reports/dates';
 import { releaseWebFocus } from '@/features/reports/web-focus';
@@ -27,29 +28,34 @@ export default function ReportsHome() {
   const end = businessToday(session?.account?.business.timezone);
   const start = periodStart(end, 'month');
   const businessId = session?.account?.business.id;
+  const canViewFinancial = canReadReport(session?.account, 'financial-summary');
+  const visibleReports = reportItems.filter(item => canReadReport(session?.account, item.name));
+  const visibleGroups = reportGroups.filter(item => visibleReports.some(report => report.group === item));
+  const activeGroup = visibleGroups.includes(group) ? group : visibleGroups[0];
   useEffect(() => {
-    if (!session?.token || !businessId || session.account?.role !== 'owner') return;
+    if (!session?.token || !businessId || !canViewFinancial) return;
     let active = true;
     void api.financialSummary(session.token, businessId, start, end, 'month').then((result) => {
       if (active) { setSummary(result); setError(''); }
     }).catch((problem: Error) => { if (active) setError(problem.message); }).finally(() => { if (active) setRefreshing(false); });
     return () => { active = false; };
-  }, [session?.token, session?.account?.role, businessId, start, end, retry]);
-  if (session?.account?.role !== 'owner') return null;
-  const theme = colors[group];
-  return <SafeAreaView style={styles.safe}><ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); setRetry((n) => n + 1); }} />}>
+  }, [session?.token, canViewFinancial, businessId, start, end, retry]);
+  if (!activeGroup && !canViewFinancial) return null;
+  const theme = colors[activeGroup ?? 'Business'];
+  return <SafeAreaView style={styles.safe}><ScrollView contentContainerStyle={styles.content} refreshControl={canViewFinancial
+    ? <RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); setRetry((n) => n + 1); }} /> : undefined}>
     <Pressable onPress={() => { releaseWebFocus(); router.back(); }} accessibilityRole="button" accessibilityLabel="Back to dashboard" style={styles.back}><AppSymbol name="back" size={20} color="#15211F" /></Pressable>
     <Text style={styles.eyebrow}>YOUR BUSINESS</Text><Text style={styles.title}>Reports</Text>
-    <View style={styles.hero}>
+    {canViewFinancial && <View style={styles.hero}>
       <View style={styles.heroTop}><AppSymbol name="reports" size={22} color="#006D64" /><Text style={styles.heroLabel}>NET PROFIT THIS MONTH</Text></View>
       {!summary && !error ? <ActivityIndicator color="#006D64" /> : error ? <Text style={styles.error}>{error}</Text> : <Text style={styles.heroValue}>{formatBdt(summary?.totals.profit_loss ?? '0')}</Text>}
       <Text style={styles.heroDates}>{start} to {end} · posted entries</Text>
       {!!error && <Pressable onPress={() => setRetry((n) => n + 1)} accessibilityRole="button"><Text style={styles.link}>Try again</Text></Pressable>}
       <Pressable onPress={() => { releaseWebFocus(); router.push('/reports/financial-summary'); }} accessibilityRole="button"><Text style={styles.link}>Open Financial Summary →</Text></Pressable>
-    </View>
-    <View style={styles.tabs}>{reportGroups.map((item) => <Pressable key={item} onPress={() => setGroup(item)} accessibilityRole="tab" accessibilityState={{ selected: group === item }} style={[styles.tab, group === item && { borderColor: colors[item].ink, backgroundColor: colors[item].pale }]}><Text style={[styles.tabText, group === item && { color: colors[item].ink }]}>{item}</Text></Pressable>)}</View>
-    <Text style={styles.section}>{group} reports</Text>
-    {reportItems.filter((item) => item.group === group).map((item) => <Pressable key={item.name} onPress={() => { releaseWebFocus(); router.push(`/reports/${item.name}` as Href); }} accessibilityRole="button" style={styles.card}>
+    </View>}
+    <View style={styles.tabs}>{visibleGroups.map((item) => <Pressable key={item} onPress={() => setGroup(item)} accessibilityRole="tab" accessibilityState={{ selected: activeGroup === item }} style={[styles.tab, activeGroup === item && { borderColor: colors[item].ink, backgroundColor: colors[item].pale }]}><Text style={[styles.tabText, activeGroup === item && { color: colors[item].ink }]}>{item}</Text></Pressable>)}</View>
+    {activeGroup && <Text style={styles.section}>{activeGroup} reports</Text>}
+    {visibleReports.filter((item) => item.group === activeGroup).map((item) => <Pressable key={item.name} onPress={() => { releaseWebFocus(); router.push(`/reports/${item.name}` as Href); }} accessibilityRole="button" style={styles.card}>
       <View style={[styles.icon, { backgroundColor: theme.pale }]}><AppSymbol name={item.icon} size={22} color={theme.ink} /></View>
       <View style={styles.copy}><Text style={styles.cardTitle}>{item.title}</Text><Text style={styles.cardText}>{item.subtitle}</Text></View>
       <AppSymbol name="chevron" size={18} color="#52635E" />

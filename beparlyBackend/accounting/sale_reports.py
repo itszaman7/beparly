@@ -128,7 +128,7 @@ def add_sale_previews_to_movements(rows, movements, business):
 def report_sales(request, business_id):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
-    member, problem = owner(request, business_id)
+    member, problem = owner(request, business_id, 'reports.sales')
     if problem:
         return problem
     try:

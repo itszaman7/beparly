@@ -6,7 +6,8 @@ from django.db import transaction
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
-from accounts.models import Business, BusinessMember
+from accounts.models import Business
+from accounts.team_policy import allows, uses_legacy_access
 from accounts.views import body, current_member, current_session, error
 from accounting.models import Contact
 from audit.services import record
@@ -16,15 +17,15 @@ from .models import MediaAsset
 from .services import asset_data, delete_if_untracked, normalized_image
 
 
-def access(request, business_id, owner=False):
+def access(request, business_id, permission, *, legacy_owner=False):
     session = current_session(request)
     if not session:
         return None, None, error('unauthorized', 'Please sign in.', 401)
     member = current_member(session, business_id)
     if not member:
         return None, None, error('not_found', 'Business not found.', 404)
-    if owner and member.role != BusinessMember.OWNER:
-        return None, None, error('forbidden', 'Only the owner can manage library photos.', 403)
+    if not allows(member, permission) and (legacy_owner or not uses_legacy_access(member)):
+        return None, None, error('forbidden', 'Your role cannot perform this media action.', 403)
     return member, session, None
 
 
@@ -32,7 +33,8 @@ def access(request, business_id, owner=False):
 def media_collection(request, business_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
-    member, session, problem = access(request, business_id, owner=request.method == 'POST')
+    member, session, problem = access(request, business_id,
+        'media.upload' if request.method == 'POST' else 'media.view', legacy_owner=request.method == 'POST')
     if problem:
         return problem
     if request.method == 'GET':
@@ -64,7 +66,8 @@ def media_collection(request, business_id):
 def media_detail(request, business_id, asset_id):
     if request.method not in ('GET', 'DELETE'):
         return error('method_not_allowed', 'Use GET or DELETE.', 405)
-    _, _, problem = access(request, business_id, owner=request.method == 'DELETE')
+    _, _, problem = access(request, business_id,
+        'media.delete' if request.method == 'DELETE' else 'media.view', legacy_owner=request.method == 'DELETE')
     if problem:
         return problem
     asset = MediaAsset.objects.filter(business_id=business_id, pk=asset_id).first()
@@ -80,7 +83,7 @@ def media_detail(request, business_id, asset_id):
 def media_delete_many(request, business_id):
     if request.method != 'POST':
         return error('method_not_allowed', 'Use POST.', 405)
-    _, _, problem = access(request, business_id, owner=True)
+    _, _, problem = access(request, business_id, 'media.delete', legacy_owner=True)
     if problem:
         return problem
     try:
@@ -128,7 +131,7 @@ def remove_assets(request, business_id, ids):
 def media_attach(request, business_id, asset_id):
     if request.method != 'POST':
         return error('method_not_allowed', 'Use POST.', 405)
-    member, session, problem = access(request, business_id)
+    member, session, problem = access(request, business_id, 'media.attach')
     if problem:
         return problem
     asset = MediaAsset.objects.filter(business_id=business_id, pk=asset_id).first()
@@ -147,9 +150,13 @@ def media_attach(request, business_id, asset_id):
             target_id = uuid.UUID(str(target_id))
         except ValueError:
             return error('invalid_input', 'Choose a valid record.')
-    if kind == 'supplier' and member.role != BusinessMember.OWNER and not member.can_manage_purchases:
+    if kind == 'supplier' and not allows(member, 'purchases.suppliers_edit') and (
+        not member.can_manage_purchases or not uses_legacy_access(member)
+    ):
         return error('forbidden', 'You cannot edit suppliers.', 403)
-    if kind == 'business_logo' and member.role != BusinessMember.OWNER:
+    if kind == 'product' and not uses_legacy_access(member) and not allows(member, 'catalog.edit'):
+        return error('forbidden', 'You cannot edit products.', 403)
+    if kind == 'business_logo' and not allows(member, 'settings.business'):
         return error('forbidden', 'Only the owner can change the logo.', 403)
     with transaction.atomic():
         if kind == 'product':

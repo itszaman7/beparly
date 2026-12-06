@@ -12,7 +12,8 @@ from accounting.services import command_uuid
 from audit.models import AuditEvent
 from audit.services import record
 from sales.models import Sale
-from sales.views import member_for as sale_member_for
+from accounts.team_policy import PURCHASE_VIEW, SALES_NOTES, allows, uses_legacy_access
+from sales.views import history_queryset, member_for as sale_member_for, scoped_sale_action
 
 from .models import Purchase
 from .views import access as purchase_access
@@ -89,10 +90,14 @@ def _response(events):
 
 
 @csrf_exempt
+@transaction.atomic
 def batch_notes(request, business_id, entity_type):
     if request.method != 'POST':
         return error('method_not_allowed', 'Use POST.', 405)
-    member, session, problem = (sale_member_for if entity_type == 'sale' else purchase_access)(request, business_id)
+    if entity_type == 'sale':
+        member, session, problem = scoped_sale_action(request, business_id, SALES_NOTES, legacy_stock=True)
+    else:
+        member, session, problem = purchase_access(request, business_id, 'purchases.notes')
     if problem:
         return problem
     try:
@@ -100,6 +105,8 @@ def batch_notes(request, business_id, entity_type):
         if set(data) != {'ids', 'note'}:
             raise ValueError('Send record IDs and a note.')
         ids = _ids(data['ids'])
+        if entity_type == 'sale' and history_queryset(member).filter(pk__in=ids).count() != len(ids):
+            return error('invalid_input', 'One or more sales are unavailable.')
         if not isinstance(data['note'], str):
             raise ValueError('Enter a note as text.')
         note = data['note'].strip()
@@ -124,12 +131,20 @@ def batch_document(request, business_id, entity_type, kind):
         return error('method_not_allowed', 'Use GET.', 405)
     if kind not in (('invoice', 'label', 'challan') if entity_type == 'sale' else ('summary',)):
         return error('not_found', 'Document not found.', 404)
-    member, _, problem = (sale_member_for if entity_type == 'sale' else purchase_access)(request, business_id)
+    if entity_type == 'sale':
+        member, _, problem = sale_member_for(request, business_id, output=True)
+    else:
+        output = {'print': 'purchases.print', 'share': 'purchases.share'}.get(request.GET.get('output'))
+        member, _, problem = purchase_access(request, business_id, output)
     if problem:
         return problem
+    if entity_type == 'purchase' and not uses_legacy_access(member) and not allows(member, PURCHASE_VIEW):
+        return error('forbidden', 'Your role cannot view purchases.', 403)
     try:
         ids = _ids(request.GET.getlist('id'))
         rows = _rows(member.business, entity_type, ids, completed=True)
+        if entity_type == 'sale' and history_queryset(member).filter(pk__in=ids).count() != len(ids):
+            return error('not_found', 'One or more sales are unavailable.', 404)
         if entity_type == 'sale':
             from sales.documents import render_sale_document
             documents = [render_sale_document(row, kind) for row in rows]
