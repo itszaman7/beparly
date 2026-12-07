@@ -7,7 +7,7 @@ import { AppText as Text } from '@/components/app-text';
 import { palette, radius, spacing } from '@/constants/design-system';
 import { AccountAction, AccountError, AccountField, AccountPage, AccountRow, accountStyles as ui } from '@/features/auth/account-ui';
 import { useAuth } from '@/features/auth/auth-context';
-import { permissionGroups, permissionLabels, starterRoles } from '@/features/auth/team-permissions';
+import { permissionCopy, permissionGroups, starterRoles } from '@/features/auth/team-permissions';
 import { api, type TeamRole } from '@/services/api';
 
 export default function RolePermissionsScreen() {
@@ -154,9 +154,9 @@ function Roles({ token, businessId, businessName }: { token: string; businessId:
     </View>
     <View style={ui.section}>
       <Text style={ui.sectionTitle}>Permissions</Text>
-      <Text style={ui.muted}>Open a section to choose what this role can do.</Text>
+      <Text style={ui.muted}>Open a section and turn on the tasks staff with this role should be allowed to do.</Text>
       {Object.entries(permissionGroups).map(([group, title]) => {
-        const grants = catalog.filter(grant => grant.startsWith(group + '.') && permissionLabels[grant]);
+        const grants = catalog.filter(grant => grant.startsWith(group + '.') && permissionCopy[grant]);
         if (!grants.length) return null;
         const expanded = openGroup === group;
         const enabledCount = grants.filter(grant => permissions.includes(grant)).length;
@@ -169,9 +169,13 @@ function Roles({ token, businessId, businessName }: { token: string; businessId:
           </Pressable>
           {expanded && grants.map(grant => {
             const enabled = permissions.includes(grant);
+            const { label, description } = permissionCopy[grant];
             return <View key={grant} style={styles.permission}>
-              <Text style={[ui.label, styles.grow]}>{permissionLabels[grant]}</Text>
-              <Switch accessibilityLabel={permissionLabels[grant]} value={enabled} disabled={saving}
+              <View style={styles.permissionCopy}>
+                <Text style={ui.label}>{label}</Text>
+                <Text style={ui.muted}>{description}</Text>
+              </View>
+              <Switch accessibilityLabel={label} accessibilityHint={description} value={enabled} disabled={saving}
                 trackColor={{ true: palette.primary, false: palette.border }} thumbColor={enabled ? palette.primaryDeep : palette.surface}
                 onValueChange={value => setPermissions(current => value
                   ? [...current.filter(item => item !== grant && (!grant.startsWith('sales.view_') || !item.startsWith('sales.view_'))), grant]
@@ -192,6 +196,7 @@ const styles = StyleSheet.create({
   open: { backgroundColor: palette.primarySoft },
   permission: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingVertical: spacing.sm,
     paddingHorizontal: spacing.lg, borderTopWidth: 1, borderTopColor: palette.border },
+  permissionCopy: { flex: 1, gap: spacing.xs },
   link: { color: palette.primaryDeep, fontSize: 13, fontWeight: '700' },
   grow: { flex: 1 },
   footerActions: { flexDirection: 'row', gap: spacing.sm },

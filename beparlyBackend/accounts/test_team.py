@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from unittest.mock import patch
 from uuid import uuid4
 from importlib import import_module
@@ -6,6 +7,7 @@ from types import SimpleNamespace
 from django.apps import apps
 from django.db import connection
 from django.test import TestCase, override_settings
+from django.utils import timezone
 
 from .models import AuthSession, Business, BusinessMember, User
 
@@ -19,15 +21,19 @@ class MembershipStatusTests(TestCase):
         business = Business.objects.create(name='Shop')
         BusinessMember.objects.create(user=owner, business=business, role=BusinessMember.OWNER)
         role = TeamRole.objects.create(business=business, name='Cashier')
-        response = self.client.post(f'/api/v1/businesses/{business.pk}/team/invitations/',
-                                    {'phone': '01812345678', 'role_id': role.pk}, content_type='application/json',
-                                    HTTP_AUTHORIZATION=f'Bearer {AuthSession.issue(owner)}')
+        issued_at = timezone.now()
+        with patch('accounts.team_verification.timezone.now', return_value=issued_at):
+            response = self.client.post(f'/api/v1/businesses/{business.pk}/team/invitations/',
+                                        {'phone': '01812345678', 'role_id': role.pk}, content_type='application/json',
+                                        HTTP_AUTHORIZATION=f'Bearer {AuthSession.issue(owner)}')
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()['delivery'], 'manual')
         self.assertEqual(response['Cache-Control'], 'no-store')
-        result = self.client.post('/api/v1/auth/team-verification/',
-                                  {'code': response.json()['code'], 'password': 'UniqueStaffPassword!42'},
-                                  content_type='application/json')
+        self.assertEqual(datetime.fromisoformat(response.json()['expires_at']), issued_at + timedelta(hours=24))
+        with patch('accounts.team_verification.timezone.now', return_value=issued_at + timedelta(hours=23)):
+            result = self.client.post('/api/v1/auth/team-verification/',
+                                      {'code': response.json()['code'], 'password': 'UniqueStaffPassword!42'},
+                                      content_type='application/json')
         self.assertEqual(result.status_code, 200, result.content)
 
     def test_backfill_groups_existing_access_without_changing_flags(self):
@@ -96,9 +102,12 @@ class MembershipStatusTests(TestCase):
             employee = User.objects.get(phone='01812345678')
             self.assertEqual(BusinessMember.objects.get(user=employee, business=business).team_role, role)
             staff_headers = {'HTTP_AUTHORIZATION': f'Bearer {AuthSession.issue(employee)}'}
-            change = self.client.post(root + f'employees/{employee.pk}/phone-change/', {'phone': '01912345678'},
-                                      content_type='application/json', **owner_headers)
+            issued_at = timezone.now()
+            with patch('accounts.team_verification.timezone.now', return_value=issued_at):
+                change = self.client.post(root + f'employees/{employee.pk}/phone-change/', {'phone': '01912345678'},
+                                          content_type='application/json', **owner_headers)
             self.assertEqual(change.status_code, 201, change.content)
+            self.assertEqual(datetime.fromisoformat(change.json()['expires_at']), issued_at + timedelta(minutes=30))
             phone_code = sender.call_args.args[1].split()[-1]
             payload = {'code': phone_code, 'password': password}
             self.assertEqual(self.client.post(confirm, payload, content_type='application/json',

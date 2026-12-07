@@ -135,9 +135,13 @@ function Team({ token, account }: { token: string; account: TeamAccount }) {
       setVerifiedEmployee(phoneRequestFor);
       setPhoneRequestFor(null);
       setInviteOpen(false);
+      const expiry = new Date(result.expires_at).toLocaleString('en-BD', {
+        day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Dhaka',
+      });
+      const codeName = phoneRequestFor ? 'Phone change code' : 'Invitation code';
       setVerificationMessage(result.delivery === 'manual'
-        ? `Give this one-time code directly to the employee. It expires in 30 minutes.\n${result.code}`
-        : 'Verification code sent. It expires in 30 minutes.');
+        ? `Give this one-time code directly to the employee. Valid until ${expiry} (Bangladesh time).\n${result.code}`
+        : `${codeName} sent. Valid until ${expiry} (Bangladesh time).`);
       if (phoneRequestFor === null) {
         void api.teamInvitations(token, businessId).then(result => setInvitations(result.invitations))
           .catch(() => setError('Verification code created. Refresh to see pending invitations.'));

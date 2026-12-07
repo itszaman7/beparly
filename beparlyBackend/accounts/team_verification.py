@@ -6,6 +6,7 @@ from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.http import JsonResponse
 from django.utils import timezone
 from django.utils.module_loading import import_string
@@ -16,6 +17,12 @@ from audit.models import AuditEvent
 from .models import AuthSession, Business, BusinessMember, TeamRole, TeamVerification, User, normalize_phone
 from .team_policy import TEAM_INVITE, TEAM_PHONE, allows, can_delegate_role, can_manage_employee
 from .views import body, current_member, current_session, error
+
+
+CODE_LIFETIMES = {
+    TeamVerification.INVITE: timedelta(hours=24),
+    TeamVerification.PHONE: timedelta(minutes=30),
+}
 
 
 def digest(token):
@@ -92,13 +99,16 @@ def request_verification(request, business_id, user_id=None):
                     return error('phone_unavailable', 'This phone number is already in use.', 409)
             sender_path = getattr(settings, 'TEAM_SMS_SENDER', '')
             now = timezone.now()
-            lifetime = timedelta(minutes=30)
+            lifetime = CODE_LIFETIMES[purpose]
+            recent_after = now - timedelta(minutes=1)
             if TeamVerification.objects.filter(
-                requested_by=session.user, expires_at__gt=now + lifetime - timedelta(minutes=1),
+                Q(purpose=TeamVerification.INVITE, expires_at__gt=recent_after + CODE_LIFETIMES[TeamVerification.INVITE])
+                | Q(purpose=TeamVerification.PHONE, expires_at__gt=recent_after + CODE_LIFETIMES[TeamVerification.PHONE]),
+                requested_by=session.user,
             ).count() >= 5:
                 return error('rate_limited', 'Wait a minute before requesting another code.', 429)
             pending = TeamVerification.objects.filter(business_id=business_id, purpose=purpose, phone=phone)
-            if pending.filter(expires_at__gt=now + lifetime - timedelta(minutes=1)).exists():
+            if pending.filter(expires_at__gt=recent_after + lifetime).exists():
                 return error('rate_limited', 'Wait a minute before requesting another code.', 429)
             pending.filter(consumed_at__isnull=True, expires_at__gt=now).update(consumed_at=now)
             if target:
