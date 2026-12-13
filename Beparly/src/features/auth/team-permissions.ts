@@ -24,8 +24,8 @@ export const permissionCopy: Record<string, { label: string; description: string
     description: 'Block a staff member from using this business in the app, or let them back in.',
   },
   'team.assign': {
-    label: 'Choose roles for staff',
-    description: 'Set what a staff member can do by assigning them a role.',
+    label: 'Assign roles and shops to staff',
+    description: 'Assign a role and choose the shop where a staff member records entries.',
   },
   'team.view': {
     label: 'See the staff list',

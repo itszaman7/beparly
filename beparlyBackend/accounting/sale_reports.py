@@ -4,13 +4,15 @@ from uuid import UUID
 from django.core.exceptions import ValidationError
 from django.db.models import CharField, Exists, OuterRef, Subquery, Value
 from django.db.models.functions import Cast, Replace
-from django.http import JsonResponse
 
 from accounts.views import error
+from products.models import Product, ProductVariant
 from sales.models import Sale, SalePayment, SaleReturn, SaleReturnReceipt, SaleReturnDisposition
+from stockkeeper.models import StockLocation
 from stockkeeper.services import business_today
 
-from .models import JournalEntry
+from .models import Contact, JournalEntry
+from .report_documents import ReportPage, report_response
 from .services import AccountingError
 from .views import owner, parse_date
 
@@ -125,7 +127,7 @@ def add_sale_previews_to_movements(rows, movements, business):
             row.update(preview)
 
 
-def report_sales(request, business_id):
+def report_sales(request, business_id, export_format=None):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
     member, problem = owner(request, business_id, 'reports.sales')
@@ -143,18 +145,32 @@ def report_sales(request, business_id):
                 start, end = today.replace(day=1), today
             if start is None or end is None or start > end or (end - start).days > 3660:
                 raise AccountingError('Choose a valid date range of 10 years or less.')
-        try:
-            number = int(request.GET.get('page', '1'))
-            if not 1 <= number <= 100000:
-                raise ValueError
-        except ValueError:
-            raise AccountingError('Choose a valid page.') from None
+        if export_format:
+            window = ReportPage(size=None)
+        else:
+            try:
+                number = int(request.GET.get('page', '1'))
+                if not 1 <= number <= 100000:
+                    raise ValueError
+                window = ReportPage(number, 25)
+            except ValueError:
+                raise AccountingError('Choose a valid page.') from None
         sales = Sale.objects.filter(business=member.business)
-        for field in ('product_id', 'variant_id', 'customer_id'):
-            if request.GET.get(field):
-                sales = sales.filter(**{('lines__' if field != 'customer_id' else '') + field: UUID(request.GET[field])})
-        if request.GET.get('location_id'):
-            sales = sales.filter(location_id=int(request.GET['location_id']))
+        filters = []
+        for field, label, model, field_name, lookup in (
+            ('product_id', 'Product', Product, 'name', 'lines__product_id'),
+            ('variant_id', 'Variant', ProductVariant, 'label', 'lines__variant_id'),
+            ('customer_id', 'Customer', Contact, 'name', 'customer_id'),
+            ('location_id', 'Location', StockLocation, 'name', 'location_id'),
+        ):
+            raw_value = request.GET.get(field)
+            if not raw_value:
+                continue
+            value = int(raw_value) if field == 'location_id' else UUID(raw_value)
+            sales = sales.filter(**{lookup: value})
+            if export_format or request.GET.get('view') == 'document':
+                filter_name = model.objects.filter(business=member.business, pk=value).values_list(field_name, flat=True).first()
+                filters.append([label, filter_name or f'Selected {label.lower()}'])
         sale_key = Replace(Cast(OuterRef('pk'), output_field=CharField()), Value('-'), Value(''))
         posting = (JournalEntry.objects.filter(business=member.business, source_type='sale')
                    .annotate(source_key=Replace('source_id', Value('-'), Value('')))
@@ -167,14 +183,14 @@ def report_sales(request, business_id):
         sales = (sales.alias(has_posting=Exists(posting)).filter(has_posting=True)
                  .annotate(posted_date=Subquery(posting.values('event_date')[:1])).distinct()
                  .select_related('customer').prefetch_related('lines').order_by('-created_at', '-pk'))
-        offset = (number - 1) * 25
-        records = list(sales[offset:offset + 26])
-        return JsonResponse({'start_date': start.isoformat() if start else None,
+        records = list(window.select(sales))
+        detail = [dict(sale_preview(sale), invoice_date=sale.invoice_date.isoformat(),
+                       posted_date=sale.posted_date.isoformat()) for sale in window.visible(records)]
+        data = {'start_date': start.isoformat() if start else None,
             'end_date': end.isoformat() if end else None,
-            'as_of': cutoff.isoformat() if cutoff else None,
-            'rows': [dict(sale_preview(sale), invoice_date=sale.invoice_date.isoformat(),
-                          posted_date=sale.posted_date.isoformat())
-                     for sale in records[:25]],
-            'page': number, 'next_page': number + 1 if len(records) > 25 else None})
+            'as_of': cutoff.isoformat() if cutoff else None, **window.result(detail, records)}
+        if filters:
+            data['document_filters'] = filters
+        return report_response(request, member.business, 'sales', data, export_format)
     except (AccountingError, ValueError, TypeError, ValidationError) as exc:
         return error('invalid_input', str(exc))

@@ -183,13 +183,25 @@ export function MoneyHome() {
   </Page>;
 }
 export function MoneyAccountForm() {
-  const { token, businessId } = useBusiness();
+  const { token, businessId, owner } = useBusiness();
   const [name, setName] = useState(''); const [kind, setKind] = useState<MoneyAccount['kind']>('bank');
   const [reference, setReference] = useState('');
   const [openingBalance, setOpeningBalance] = useState('');
   const [showAccountInfo, setShowAccountInfo] = useState(false);
   const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const [createCommand, setCreateCommand] = useState(id());
+  const [shopAccounts, setShopAccounts] = useState<{ businessId: number; rows: MoneyAccount[] }>();
+  useFocusEffect(useCallback(() => {
+    if (!token || !businessId || !owner) return;
+    let active = true;
+    void api.moneyAccounts(token, businessId).then(({ accounts }) => {
+      if (active) setShopAccounts({ businessId, rows: accounts.filter((account) => account.shop_id) });
+    }).catch(() => {
+      if (active) setShopAccounts(undefined);
+    });
+    return () => { active = false; };
+  }, [token, businessId, owner]));
+  const shops = shopAccounts?.businessId === businessId ? shopAccounts?.rows ?? [] : [];
   async function save() {
     if (!token || !businessId || busy) return;
     setBusy(true); setError('');
@@ -199,13 +211,31 @@ export function MoneyAccountForm() {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save account.'); }
     finally { setBusy(false); }
   }
-  return <Page title="Add money account"><XStack alignItems="center" gap={6}><Text color={ink} fontSize={13} fontWeight="700">Account setup</Text><Pressable accessibilityRole="button" accessibilityLabel="Account setup information" onPress={() => setShowAccountInfo((open) => !open)}><AppSymbol name="info" size={18} color={green} /></Pressable></XStack>{showAccountInfo && <Card><Text color={muted}>Cash, bank and wallets each have their own balance. Move existing money with Transfer.</Text></Card>}
+  return <Page title="Add money account">
+    {owner && !!shops.length && <>
+      <Text color={ink} fontSize={16} fontWeight="700">Shop cash accounts</Text>
+      {shops.map((account) => <MoneyAccountRow key={account.id} account={account} />)}
+    </>}
+    <XStack alignItems="center" gap={6}><Text color={ink} fontSize={13} fontWeight="700">Account setup</Text><Pressable accessibilityRole="button" accessibilityLabel="Account setup information" onPress={() => setShowAccountInfo((open) => !open)}><AppSymbol name="info" size={18} color={green} /></Pressable></XStack>{showAccountInfo && <Card><Text color={muted}>Cash, bank and wallets each have their own balance. Move existing money with Transfer.</Text></Card>}
       <Field label="Account name" value={name} onChangeText={(value) => { setName(value); setCreateCommand(id()); }} placeholder="Enter a name for this account" />
       <Text color={ink} fontSize={13} fontWeight="700">Account type</Text><XStack flexWrap="wrap" gap={8}>{(['cash', 'bank', 'wallet', 'other'] as const).map((option) => <Choice key={option} label={option === 'wallet' ? 'Mobile wallet' : option === 'cash' ? 'Cash' : option === 'bank' ? 'Bank' : 'Other'} selected={kind === option} onPress={() => { setKind(option); setCreateCommand(id()); }} />)}</XStack>
       <Field label="Masked reference (optional)" value={reference} onChangeText={(value) => { setReference(value); setCreateCommand(id()); }} placeholder="Last four digits" />
       <Field label="Opening balance (optional)" value={openingBalance} onChangeText={(value) => { setOpeningBalance(value); setCreateCommand(id()); }} placeholder="0.00" numeric />
     <ErrorText message={error} /><Button backgroundColor={green} height={52} disabled={busy} onPress={() => void save()}><Text color="white" fontWeight="700">{busy ? 'Saving…' : 'Save account'}</Text></Button>
   </Page>;
+}
+
+function MoneyAccountRow({ account }: { account: MoneyAccount }) {
+  const kind = account.shop_id ? 'Shop cash' : account.kind === 'wallet' ? 'Mobile wallet' : account.kind;
+  return <Pressable onPress={() => router.push(`/money/account/${account.id}` as Href)}>
+    <Card><XStack justifyContent="space-between" alignItems="center" gap={12}>
+      <YStack flex={1} gap={4}>
+        <Text color={ink} fontSize={16} fontWeight="700">{account.name}</Text>
+        <Text color={muted} fontSize={12}>{kind}{!account.is_active ? ' · Closed' : account.is_default ? ' · Default' : ''}{account.masked_reference ? ` · ${account.masked_reference}` : ''}</Text>
+      </YStack>
+      <Text color={Number(account.balance) < 0 ? '#A62925' : ink} fontWeight="700">{bdt(account.balance)}</Text>
+    </XStack></Card>
+  </Pressable>;
 }
 
 export function MoneyAccountsList() {
@@ -228,11 +258,7 @@ export function MoneyAccountsList() {
       <Button height={50} backgroundColor={green} onPress={() => router.push('/money/accounts' as Href)}><AppSymbol name="plus" size={18} color="white" /><Text color="white" fontWeight="700">Add account</Text></Button>
       <ErrorText message={error} />
       {partyAccounts.map((account) => <Pressable key={`party-${account.id}`} onPress={() => router.push(`/money/account/${account.id}` as Href)}><Card><XStack justifyContent="space-between" alignItems="center" gap={12}><YStack flex={1} gap={4}><Text color={ink} fontSize={16} fontWeight="700">{account.contact_name}</Text><Text color={muted} fontSize={12}>{account.party_type === 'customer' ? 'Customer' : 'Supplier'} · Tap to view ledger</Text></YStack><YStack alignItems="flex-end" gap={3}><Text color={Number(account.balance) > 0 ? '#A62925' : ink} fontWeight="700">{bdt(account.balance)}</Text><Text color={muted} fontSize={11}>{Number(account.balance) <= 0 ? 'No amount due' : account.party_type === 'customer' ? 'Customer owes you' : 'You owe supplier'}</Text></YStack></XStack></Card></Pressable>)}
-      {loading ? <ActivityIndicator color={green} /> : accounts.map((account) =>
-        <Pressable key={account.id} onPress={() => router.push(`/money/account/${account.id}` as Href)}><Card><XStack justifyContent="space-between" alignItems="center" gap={12}>
-          <YStack flex={1} gap={4}><Text color={ink} fontSize={16} fontWeight="700">{account.name}</Text><Text color={muted} fontSize={12}>{account.kind === 'wallet' ? 'Mobile wallet' : account.kind}{account.is_default ? ' · Default' : ''}{account.masked_reference ? ` · ${account.masked_reference}` : ''}</Text></YStack>
-          <Text color={Number(account.balance) < 0 ? '#A62925' : ink} fontWeight="700">{bdt(account.balance)}</Text>
-        </XStack></Card></Pressable>)}
+      {loading ? <ActivityIndicator color={green} /> : accounts.map((account) => <MoneyAccountRow key={account.id} account={account} />)}
       {ledgerAccounts.filter((item) => (!item.system_managed && !accounts.some((account) => account.name === item.name)) || item.code === 'SALES').map((account) => <Pressable key={`ledger-${account.id}`} onPress={() => router.push(`/money/account/${account.id}` as Href)}><Card><XStack justifyContent="space-between" alignItems="center" gap={12}><YStack flex={1} gap={4}><Text color={ink} fontSize={16} fontWeight="700">{account.name}</Text><Text color={muted} fontSize={12}>{account.code === 'SALES' ? 'Revenue account' : account.type === 'income' ? 'Income category' : account.type === 'expense' ? 'Expense category' : `${account.type} account`}</Text></YStack><Text color={ink} fontWeight="700">{bdt(account.balance)}</Text></XStack></Card></Pressable>)}
     </>}
   </Page>;

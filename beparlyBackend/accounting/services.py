@@ -43,6 +43,14 @@ class AccountingError(ValueError):
     pass
 
 
+class ShopCashBalanceError(AccountingError):
+    pass
+
+
+def shop_cash_name(shop):
+    return f'Cash · {shop.name}'[:120]
+
+
 def amount(value, *, positive=True, places=2):
     try:
         result = Decimal(str(value))
@@ -51,7 +59,7 @@ def amount(value, *, positive=True, places=2):
     if not result.is_finite() or (positive and result <= 0) or (not positive and result < 0):
         raise AccountingError('Enter a positive amount.')
     quantum = Decimal(1).scaleb(-places)
-    if result != result.quantize(quantum) or result >= Decimal('100000000000000'):
+    if result >= Decimal('100000000000000') or result != result.quantize(quantum):
         raise AccountingError(f'Amount must have at most {places} decimal places.')
     return result
 
@@ -69,10 +77,13 @@ def setup_business(business):
     for code, (name, kind) in SYSTEM_ACCOUNTS.items():
         LedgerAccount.objects.get_or_create(business=business, code=code,
                                             defaults={'name': name, 'type': kind, 'system_managed': True})
+    first_location = business.stock_locations.order_by('pk').first()
+    first_shop = first_location if first_location and first_location.type == 'shop' and first_location.is_active else None
+    cash_name = shop_cash_name(first_shop) if first_shop else 'Cash in Shop'
     ledger, _ = LedgerAccount.objects.get_or_create(business=business, code='MONEY-CASH',
-        defaults={'name': 'Cash in Shop', 'type': 'asset', 'system_managed': True})
+        defaults={'name': cash_name, 'type': 'asset', 'system_managed': True})
     MoneyAccount.objects.get_or_create(business=business, ledger_account=ledger,
-        defaults={'name': 'Cash in Shop', 'kind': 'cash', 'is_default': True})
+        defaults={'name': cash_name, 'kind': 'cash', 'is_default': True, 'shop': first_shop})
     if not IncomeCategory.objects.filter(business=business, name__iexact='Miscellaneous income').exists():
         miscellaneous, _ = LedgerAccount.objects.get_or_create(business=business, code='MISC_INCOME',
             defaults={'name': 'Miscellaneous income', 'type': 'income', 'system_managed': True})
@@ -170,6 +181,50 @@ def balance(account):
     return (totals['debit'] or Decimal('0')) - (totals['credit'] or Decimal('0'))
 
 
+def opening_cash(account):
+    return MoneyTransaction.objects.filter(account=account, kind='opening_balance').values_list('amount', flat=True).first() or Decimal('0')
+
+
+def setup_shop_cash(shop, *, opening=Decimal('0'), command_id=None, actor=None):
+    """Synchronize the linked cash account while holding the business lock."""
+    account = MoneyAccount.objects.filter(shop=shop).select_related('ledger_account').first()
+    active = shop.is_active and shop.type == 'shop'
+    name = shop_cash_name(shop)
+    if not account:
+        if shop.type != 'shop':
+            return None
+        ledger_account = LedgerAccount.objects.create(business=shop.business, code=f'MONEY-SHOP-{shop.pk}',
+            name=name, type='asset', system_managed=True, is_active=active)
+        account = MoneyAccount.objects.create(business=shop.business, ledger_account=ledger_account,
+            kind='cash', name=name, shop=shop, is_active=active, create_command_id=command_id)
+    else:
+        if account.is_active and not active and balance(account.ledger_account) != 0:
+            raise ShopCashBalanceError('Clear this shop cash account before closing the shop.')
+        if (account.name, account.is_active) != (name, active):
+            account.name = account.ledger_account.name = name
+            account.is_active = account.ledger_account.is_active = active
+            account.ledger_account.save(update_fields=['name', 'is_active'])
+            account.save(update_fields=['name', 'is_active'])
+        if command_id and not account.create_command_id:
+            account.create_command_id = command_id
+            account.save(update_fields=['create_command_id'])
+
+    if account.is_default and not active:
+        account.is_default = False
+        account.save(update_fields=['is_default'])
+        replacement = MoneyAccount.objects.filter(business=shop.business, is_active=True).order_by('created_at', 'pk').first()
+        if replacement:
+            replacement.is_default = True
+            replacement.save(update_fields=['is_default'])
+    elif active and not MoneyAccount.objects.filter(business=shop.business, is_default=True).exists():
+        account.is_default = True
+        account.save(update_fields=['is_default'])
+
+    if opening:
+        money_operation(shop.business, actor, command_id or uuid4(), 'opening_balance', opening, account, allow_opening=True)
+    return account
+
+
 @transaction.atomic
 def ensure_inventory_cutoff(business):
     """Reconcile the FIFO snapshot once, before the first financially posted stock write."""
@@ -218,6 +273,8 @@ def post(business, source_type, source_id, description, lines, *, actor=None, co
         raise AccountingError('Command ID has already been used for another financial event.')
     if len(lines) < 2:
         raise AccountingError('A financial entry needs at least two lines.')
+    if LedgerAccount.objects.filter(pk__in=[line[0].pk for line in lines], is_active=False).exists():
+        raise AccountingError('Financial references belong to another business or are inactive.')
     debits = credits = Decimal('0')
     for account, debit, credit, contact in lines:
         if account.business_id != business.pk or not account.is_active or (contact and contact.business_id != business.pk):
@@ -277,8 +334,7 @@ def create_money_account(business, name, kind, reference='', command_id=None, *,
         if prior:
             if (prior.name, prior.kind, prior.masked_reference) != (name, kind, reference):
                 raise AccountingError('Retry this account command with its original details.')
-            posted = MoneyTransaction.objects.filter(account=prior, kind='opening_balance').first()
-            if (posted.amount if posted else Decimal('0')) != opening:
+            if opening_cash(prior) != opening:
                 raise AccountingError('Retry this account command with its original opening balance.')
             return prior
         if JournalEntry.objects.filter(business=business, command_id=command_id).exists():

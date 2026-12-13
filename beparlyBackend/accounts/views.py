@@ -21,7 +21,7 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from .models import AuthSession, Business, BusinessMember, normalize_phone
+from .models import AuthSession, Business, BusinessMember, User, normalize_phone
 
 
 def error(code, message, status=400):
@@ -83,6 +83,7 @@ def account_data(user):
              'timezone': member.business.timezone,
              'role': member.role, 'can_manage_purchases': member.role == BusinessMember.OWNER
              or (uses_legacy_access(member) and member.can_manage_purchases) or uses_grants(member, PURCHASE_PERMISSIONS),
+             'assigned_shop_id': member.assigned_shop_id,
              'uses_legacy_access': uses_legacy_access(member),
              'permissions': member.team_role.permissions if member.team_role and member.team_role.business_id == member.business_id else [],
              'permission_revision': f'{member.team_role_id or 0}:{member.team_role.revision if member.team_role else 0}'}
@@ -202,23 +203,50 @@ def businesses(request):
     if request.method == 'POST':
         if not BusinessMember.objects.filter(user=session.user, role=BusinessMember.OWNER, is_active=True).exists():
             return error('forbidden', 'Only an existing business owner can create another shop.', 403)
+        from accounting.models import MoneyAccount
+        from accounting.services import amount, command_uuid, money_operation, opening_cash, setup_business
+
         try:
             data = body(request)
-            if set(data) - {'name', 'phone', 'address'}:
-                raise ValueError('Send only shop name, phone and address.')
+            if set(data) - {'name', 'phone', 'address', 'opening_cash'}:
+                raise ValueError('Send only shop name, phone, address and optional opening cash.')
             name = required_text(data, 'name', 'Shop name', 160)
             address = required_text(data, 'address', 'Shop address', 255)
             phone = data.get('phone', '')
             if not isinstance(phone, str) or len(phone.strip()) > 20:
                 raise ValueError('Shop phone must be up to 20 characters.')
+            phone = phone.strip()
+            opening = amount(data.get('opening_cash', '0'), positive=False)
+            header = request.headers.get('X-Command-ID')
+            if opening and not header:
+                raise ValueError('Provide a command ID to record opening cash.')
+            command = command_uuid(header) if header else None
+            with transaction.atomic():
+                prior = None
+                if command:
+                    User.objects.select_for_update().get(pk=session.user_id)
+                    prior = MoneyAccount.objects.filter(
+                        business__members__user=session.user, business__members__role=BusinessMember.OWNER,
+                        business__members__is_active=True, ledger_account__code='MONEY-CASH',
+                        create_command_id=command,
+                    ).select_related('business').first()
+                if prior:
+                    business = prior.business
+                    if (business.name, business.address, business.phone, opening_cash(prior)) != (name, address, phone, opening):
+                        raise ValueError('Retry creating this shop with its original details.')
+                else:
+                    business = Business.objects.create(name=name, phone=phone, address=address)
+                    BusinessMember.objects.create(user=session.user, business=business, role=BusinessMember.OWNER)
+                    setup_business(business)
+                    account = MoneyAccount.objects.get(business=business, is_default=True)
+                    if command:
+                        account.create_command_id = command
+                        account.save(update_fields=['create_command_id'])
+                    if opening:
+                        money_operation(business, session.user, command, 'opening_balance', opening,
+                                        account, allow_opening=True)
         except ValueError as exc:
             return error('invalid_input', str(exc))
-        from accounting.services import setup_business
-
-        with transaction.atomic():
-            business = Business.objects.create(name=name, phone=phone.strip(), address=address)
-            BusinessMember.objects.create(user=session.user, business=business, role=BusinessMember.OWNER)
-            setup_business(business)
         return JsonResponse({'business': next(item for item in account_data(session.user)['businesses']
                                              if item['id'] == business.id)}, status=201)
     return JsonResponse(account_data(session.user))
@@ -416,7 +444,7 @@ def employees(request, business_id):
          'can_manage_locations': item.can_manage_locations, 'can_post_stock': item.can_post_stock,
          'can_manage_purchases': item.can_manage_purchases, 'is_active': item.is_active,
          'team_role_id': item.team_role_id, 'can_manage': can_manage_employee(member, item),
-         'uses_legacy_access': uses_legacy_access(item)}
+         'uses_legacy_access': uses_legacy_access(item), 'assigned_shop_id': item.assigned_shop_id}
         for item in members
     ]})
 
@@ -460,6 +488,56 @@ def employee_status(request, business_id, user_id):
             changes={'before': {'is_active': before}, 'after': {'is_active': target.is_active}},
         )
     return JsonResponse({'id': user_id, 'is_active': data['is_active']})
+
+
+@csrf_exempt
+@transaction.atomic
+def employee_shop(request, business_id, user_id):
+    from audit.models import AuditEvent
+    from stockkeeper.models import StockLocation
+
+    if request.method != 'PATCH':
+        return error('method_not_allowed', 'Use PATCH.', 405)
+    session = current_session(request)
+    if not session:
+        return error('unauthorized', 'Please sign in.', 401)
+    actor = current_member(session, business_id)
+    if not actor or not allows(actor, TEAM_ASSIGN):
+        return error('forbidden', 'Your role cannot assign employee shops.', 403)
+    Business.objects.select_for_update().get(pk=business_id)
+    actor = current_member(session, business_id)
+    if not actor or not allows(actor, TEAM_ASSIGN):
+        return error('forbidden', 'Your role cannot assign employee shops.', 403)
+    target = BusinessMember.objects.filter(
+        business_id=business_id, user_id=user_id, role=BusinessMember.EMPLOYEE,
+    ).select_related('user', 'team_role').first()
+    if not target:
+        return error('not_found', 'Employee not found.', 404)
+    if not can_manage_employee(actor, target):
+        return error('forbidden', 'This employee is outside your authority.', 403)
+    try:
+        data = body(request)
+        if set(data) != {'assigned_shop_id'}:
+            raise ValueError('Send an assigned shop ID or null.')
+        shop_id = data['assigned_shop_id']
+        if shop_id is not None and (
+            type(shop_id) is not int or not 0 < shop_id <= 2**63 - 1 or not
+            StockLocation.objects.filter(pk=shop_id, business_id=business_id,
+                                         type=StockLocation.SHOP, is_active=True).exists()
+        ):
+            raise ValueError('Choose an active shop in this business.')
+    except ValueError as exc:
+        return error('invalid_input', str(exc))
+    if target.assigned_shop_id != shop_id:
+        before = target.assigned_shop_id
+        target.assigned_shop_id = shop_id
+        target.save(update_fields=['assigned_shop'])
+        AuditEvent.objects.create(
+            business_id=business_id, actor=session.user, entity_type='employee',
+            entity_id=str(target.pk), subject=target.user.first_name or target.user.phone,
+            action='shop_assignment_changed', changes={'assigned_shop_id': {'before': before, 'after': shop_id}},
+        )
+    return JsonResponse({'id': target.user_id, 'assigned_shop_id': shop_id})
 
 
 @csrf_exempt

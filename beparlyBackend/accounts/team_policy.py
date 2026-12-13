@@ -1,3 +1,5 @@
+from django.core.exceptions import PermissionDenied
+
 from .models import BusinessMember
 
 
@@ -116,3 +118,18 @@ def can_manage_employee(actor, target):
     if actor.role == BusinessMember.OWNER:
         return True
     return can_delegate_role(actor, target.team_role)
+
+
+def assigned_shop_for(business_id, actor):
+    return BusinessMember.objects.filter(
+        business_id=business_id, user=actor, role=BusinessMember.EMPLOYEE, is_active=True,
+    ).values_list('assigned_shop_id', flat=True).first()
+
+
+class AssignedShopDenied(PermissionDenied):
+    pass
+
+
+def require_assigned_shop(assigned_shop_id, location_id):
+    if assigned_shop_id is not None and assigned_shop_id != location_id:
+        raise AssignedShopDenied('This entry must use your assigned shop.')

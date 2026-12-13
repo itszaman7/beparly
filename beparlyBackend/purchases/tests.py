@@ -50,6 +50,28 @@ class PurchaseTests(TestCase):
                 {'product_id': str(self.batch_product.pk), 'quantity': '3', 'unit_cost': '5.00',
                  'batch_id': str(self.batch.pk)}]})
 
+    def test_staff_cannot_save_or_complete_purchases_outside_assigned_shop(self):
+        from django.core.exceptions import PermissionDenied
+
+        other = StockLocation.objects.create(business=self.business, name='East Shop')
+        self.staff_member.assigned_shop = other
+        self.staff_member.save(update_fields=['assigned_shop'])
+        existing = self.draft()
+        data = {'supplier_id': str(self.supplier.pk), 'location_id': self.location.pk,
+                'lines': [{'product_id': str(self.product.pk), 'quantity': '1', 'unit_cost': '8.00'}]}
+
+        with self.assertRaises(PermissionDenied):
+            save_draft(self.business, self.staff, uuid.uuid4(), data)
+        data['location_id'] = other.pk
+        with self.assertRaises(PermissionDenied):
+            save_draft(self.business, self.staff, uuid.uuid4(), data, existing)
+        with self.assertRaises(PermissionDenied):
+            complete_purchase(existing, self.staff, uuid.uuid4(), due_date=self.due_date)
+        allowed = save_draft(self.business, self.staff, uuid.uuid4(), data)
+        posted = complete_purchase(allowed, self.staff, uuid.uuid4(), due_date=self.due_date)
+        self.assertEqual(posted.location_id, other.pk)
+        self.assertEqual(posted.status, 'completed')
+
     def test_large_draft_keeps_stock_and_balances_unchanged(self):
         lines = [{'product_id': str(self.product.pk), 'quantity': '1', 'unit_cost': '8.00'} for _ in range(101)]
         purchase = self.draft(lines)

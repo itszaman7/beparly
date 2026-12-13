@@ -50,7 +50,7 @@ def command(request):
 def serialize_account(item):
     return {'id': str(item.pk), 'name': item.name, 'kind': item.kind,
             'masked_reference': item.masked_reference, 'is_default': item.is_default,
-            'is_active': item.is_active, 'balance': decimal_text(balance(item.ledger_account)),
+            'is_active': item.is_active, 'shop_id': item.shop_id, 'balance': decimal_text(balance(item.ledger_account)),
             'created_at': item.created_at.isoformat()}
 
 
@@ -91,7 +91,9 @@ def money_accounts(request, business_id):
         return problem
     setup_business(member.business)
     if request.method == 'GET':
-        accounts = MoneyAccount.objects.filter(business_id=business_id).select_related('ledger_account').order_by('-created_at', '-id')
+        accounts = MoneyAccount.objects.filter(business_id=business_id).select_related('ledger_account').order_by('-is_active', '-created_at', '-id')
+        if purpose in choices:
+            accounts = accounts.filter(is_active=True)
         rows = [serialize_account(item) for item in accounts]
         if purpose in choices and not allows(member, MONEY_BALANCES):
             return JsonResponse({
@@ -196,7 +198,7 @@ def money_account_ledger(request, business_id, account_id):
         money_id = UUID(str(account_id))
     except (ValueError, TypeError, AttributeError):
         money_id = None
-    money_account = MoneyAccount.objects.filter(business=member.business, pk=money_id, is_active=True).select_related('ledger_account').first() if money_id else None
+    money_account = MoneyAccount.objects.filter(business=member.business, pk=money_id).select_related('ledger_account').first() if money_id else None
     ledger_account = money_account.ledger_account if money_account else LedgerAccount.objects.filter(
         business=member.business, code=account_id, is_active=True).first()
     if not ledger_account:

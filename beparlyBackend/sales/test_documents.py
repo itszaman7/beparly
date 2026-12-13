@@ -66,6 +66,20 @@ class SaleDocumentTests(TestCase):
         sale.lines = Rows(sale.lines * 35)
         self.assertGreater(len(PdfReader(BytesIO(render_sale_document(sale, 'challan', 'A5'))).pages), 1)
 
+    def test_challan_shows_total_in_words_when_currency_symbol_is_hidden(self):
+        from pypdf import PdfReader
+
+        sale = self.sale()
+        sale.business.show_currency_symbol = False
+        sale.total = Decimal('2480.50')
+        for paper in ('A4', 'A5'):
+            with self.subTest(paper=paper):
+                pdf = PdfReader(BytesIO(render_sale_document(sale, 'challan', paper)))
+                text = ' '.join(pdf.pages[0].extract_text().split())
+                self.assertIn('2,480.50', text)
+                self.assertIn('Two Thousand Four Hundred Eighty Taka and Fifty Paisa Only', text)
+                self.assertNotIn('৳', text)
+
     def test_paper_variants_have_expected_geometry(self):
         import re
         sale = self.sale()

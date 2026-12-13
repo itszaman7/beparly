@@ -10,6 +10,9 @@ import { formatBdt } from '@/features/products/product-rules';
 import { useAuth } from '@/features/auth/auth-context';
 import { canReadReport } from '@/features/reports/access';
 import { businessToday, periodStart } from '@/features/reports/dates';
+import { ReportDownloads } from '@/features/reports/document-download';
+import { ReportDocumentPreview } from '@/features/reports/document-preview';
+import { goBackFromReport } from '@/features/reports/navigation';
 import { releaseWebFocus } from '@/features/reports/web-focus';
 import { api, type FinancialAmounts, type FinancialSummary } from '@/services/api';
 
@@ -57,7 +60,7 @@ export default function FinancialSummaryScreen() {
   useEffect(() => {
     if (!session?.token || !businessId || !canReadReport(session?.account, 'financial-summary') || dateError) return;
     let active = true;
-    void api.financialSummary(session.token, businessId, start, end, group).then((result) => {
+    void api.financialSummary(session.token, businessId, start, end, group, true).then((result) => {
       if (active) setResponse({ key: requestKey, summary: result, error: '' });
     }).catch((problem: Error) => { if (active) setResponse({ key: requestKey, summary: null, error: problem.message }); });
     return () => { active = false; };
@@ -89,8 +92,10 @@ export default function FinancialSummaryScreen() {
     setPicker(null);
   }
   if (!canReadReport(session?.account, 'financial-summary')) return null;
+  const canViewSales = canReadReport(session?.account, 'sales');
+  const exportQuery = new URLSearchParams({ start_date: start, end_date: end, group_by: group }).toString();
   return <SafeAreaView style={styles.safe}><ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={retry > 0 && loading && !dateError} onRefresh={() => { setRetry((value) => value + 1); setDetailRetry((value) => value + 1); }} />}>
-    <View style={styles.heading}><Pressable onPress={() => { releaseWebFocus(); router.back(); }} accessibilityRole="button" accessibilityLabel="Back to reports" style={styles.back}><AppSymbol name="back" size={20} color="#15211F" /></Pressable><View style={{ flex: 1 }}><Text style={styles.eyebrow}>REPORTS</Text><Text style={styles.title}>Financial Summary</Text></View></View>
+    <View style={styles.heading}><Pressable onPress={() => goBackFromReport('/reports')} accessibilityRole="button" accessibilityLabel="Back to reports" style={styles.back}><AppSymbol name="back" size={20} color="#15211F" /></Pressable><View style={{ flex: 1 }}><Text style={styles.eyebrow}>REPORTS</Text><Text style={styles.title}>Financial Summary</Text></View></View>
     <Text style={styles.intro}>Posted income and costs for {session?.account?.business.name}. Payments against old dues are excluded.</Text>
     <View style={styles.viewSection}>
       <Text style={styles.controlLabel}>VIEW BY</Text>
@@ -109,29 +114,30 @@ export default function FinancialSummaryScreen() {
       {Platform.OS !== 'web' && picker && <DateTimePicker mode="date" value={new Date(`${picker === 'start' ? customStart : customEnd}T12:00:00`)} onChange={chooseDate} />}
       <Text style={styles.rangeText}>{start} to {end} · inclusive</Text>
     </View>
-    {dateError ? <Text accessibilityRole="alert" style={styles.error}>{dateError}</Text> : loading ? <View style={styles.state}><ActivityIndicator color="#006D64" /><Text style={styles.muted}>Loading financial summary…</Text></View> : error ? <View style={styles.state}><Text accessibilityRole="alert" style={styles.error}>{error}</Text><Pressable onPress={() => setRetry((value) => value + 1)} accessibilityRole="button" style={styles.retry}><Text style={styles.retryText}>Try again</Text></Pressable></View> : summary && <>
-      <View style={styles.totals}><Text style={styles.section}>Period totals</Text><AmountRows values={summary.totals} metrics={summary.profit_metrics} /></View>
-      <Pressable accessibilityRole="link" onPress={() => { releaseWebFocus(); router.push({ pathname: '/reports/sales', params: { start_date: start, end_date: end } }); }} style={styles.saleBrowse}><Text style={styles.link}>Browse sales for {start} to {end} →</Text><Text style={styles.muted}>Open a sale number for its customer and products.</Text></Pressable>
-      <Text style={styles.section}>{group === 'day' ? 'Daily' : group === 'month' ? 'Monthly' : 'Yearly'} results</Text>
-      <Text style={styles.muted}>Showing {activeRows.length} {group === 'day' ? 'days' : group === 'month' ? 'months' : 'years'} with activity. Tap a period for its breakdown.</Text>
-      {!activeRows.length ? <View style={styles.card}><Text style={styles.muted}>No posted income or costs in this period.</Text></View> : <View style={styles.list}>
-        {activeRows.slice(0, visibleCount).map((row) => <View key={row.period}>
-          <Pressable onPress={() => setSelectedPeriod(selectedPeriod === row.period ? null : row.period)} accessibilityRole="button" accessibilityState={{ expanded: selectedPeriod === row.period }} accessibilityLabel={`${row.period} financial breakdown`} style={styles.periodRow}>
-            <View style={styles.periodCopy}><Text style={styles.period}>{group === 'year' ? row.period.slice(0, 4) : group === 'month' ? row.period.slice(0, 7) : row.period}</Text><Text style={styles.periodMeta}>Income {money(row.income)} · Product {money(row.product_cost)} · Other {money(row.other_expenses)}</Text></View>
-            <View style={styles.periodRight}><Text style={[styles.profit, Number(row.profit_loss) < 0 && styles.loss]}>{money(row.profit_loss)}</Text><Text style={styles.profitCaption}>Profit / loss</Text></View><AppSymbol name="chevron" size={16} color="#52635E" />
-          </Pressable>
-          {selectedPeriod === row.period && <View style={styles.detail}>
-            <Text style={styles.detailTitle}>{group === 'year' ? row.period.slice(0, 4) : group === 'month' ? row.period.slice(0, 7) : row.period} breakdown</Text>
-            <Pressable accessibilityRole="link" onPress={() => { releaseWebFocus(); router.push({ pathname: '/reports/sales', params: { start_date: detailStart, end_date: detailEnd } }); }}><Text style={styles.link}>Browse sales in this period →</Text></Pressable>
+    {dateError ? <Text accessibilityRole="alert" style={styles.error}>{dateError}</Text> : loading ? <View style={styles.state}><ActivityIndicator color="#006D64" /><Text style={styles.muted}>Loading financial summary…</Text></View> : error || !summary?.document ? <View style={styles.state}><Text accessibilityRole="alert" style={styles.error}>{error || 'The report document is unavailable. Try again.'}</Text><Pressable onPress={() => setRetry((value) => value + 1)} accessibilityRole="button" style={styles.retry}><Text style={styles.retryText}>Try again</Text></Pressable></View> : <>
+      <ReportDocumentPreview document={summary.document} recordLimit={visibleCount}
+        downloads={session?.token && businessId ? <ReportDownloads key={`${businessId}:${exportQuery}`}
+          businessId={businessId} name="financial-summary" query={exportQuery} token={session.token} /> : undefined}
+        getRowAction={(index) => {
+          const period = summary.rows[index]?.period;
+          return period ? { label: `${period} financial breakdown`,
+            onPress: () => setSelectedPeriod(selectedPeriod === period ? null : period) } : undefined;
+        }}
+        renderAfterRow={(index) => {
+          const period = summary.rows[index]?.period;
+          if (!period || selectedPeriod !== period) return null;
+          return <View style={styles.detail}>
+            <Text style={styles.detailTitle}>{period.slice(0, group === 'year' ? 4 : group === 'month' ? 7 : 10)} breakdown</Text>
+            {canViewSales && <Pressable accessibilityRole="link" onPress={() => { releaseWebFocus(); router.push({ pathname: '/reports/sales', params: { start_date: detailStart, end_date: detailEnd } }); }}><Text style={styles.link}>Browse sales in this period →</Text></Pressable>}
             {detailError ? <><Text accessibilityRole="alert" style={styles.error}>{detailError}</Text><Pressable onPress={() => setDetailRetry((value) => value + 1)} accessibilityRole="button"><Text style={styles.link}>Try again</Text></Pressable></> : !detail ? <ActivityIndicator color="#006D64" /> : <>
               <AmountRows values={detail.totals} metrics={detail.profit_metrics} />
-              <Text style={styles.detailSection}>Income accounts</Text><Breakdown rows={detail.breakdown.income} />
-              <Text style={styles.detailSection}>Expense accounts</Text><Breakdown rows={detail.breakdown.expenses} />
+              <Text style={styles.detailSection}>Income accounts</Text><Breakdown rows={detail.breakdown.income} start={detailStart} end={detailEnd} />
+              <Text style={styles.detailSection}>Expense accounts</Text><Breakdown rows={detail.breakdown.expenses} start={detailStart} end={detailEnd} />
             </>}
-          </View>}
-        </View>)}
-      </View>}
+          </View>;
+        }} />
       {activeRows.length > visibleCount && <Pressable onPress={() => setVisibleCount((count) => count + 30)} accessibilityRole="button" style={styles.showMore}><Text style={styles.link}>Show next {Math.min(30, activeRows.length - visibleCount)} periods</Text></Pressable>}
+      {canViewSales && <Pressable accessibilityRole="link" onPress={() => { releaseWebFocus(); router.push({ pathname: '/reports/sales', params: { start_date: start, end_date: end } }); }} style={styles.saleBrowse}><Text style={styles.link}>Browse sales for {start} to {end} →</Text></Pressable>}
     </>}
   </ScrollView></SafeAreaView>;
 }
@@ -140,9 +146,12 @@ function AmountRows({ values, metrics }: { values: FinancialAmounts; metrics?: F
   const rows = metrics ? [['Net sales', metrics.net_sales], ['Product cost', values.product_cost], ['Gross profit', metrics.gross_profit], ['Other income', metrics.other_income], ['Other expenses', values.other_expenses], ['Net profit', values.profit_loss]] : [['Income', values.income], ['Product cost', values.product_cost], ['Other expenses', values.other_expenses], ['Profit / loss', values.profit_loss]];
   return <View style={styles.amountRows}>{rows.map(([label, value]) => <View key={label} style={styles.amountRow}><Text style={label === 'Net profit' || label === 'Profit / loss' ? styles.strong : styles.muted}>{label}</Text><Text style={label === 'Net profit' || label === 'Profit / loss' ? styles.strong : styles.amount}>{money(value)}</Text></View>)}</View>;
 }
-function Breakdown({ rows }: { rows: FinancialSummary['breakdown']['income'] }) {
+function Breakdown({ rows, start, end }: { rows: FinancialSummary['breakdown']['income']; start: string; end: string }) {
   if (!rows.length) return <Text style={styles.muted}>No posted entries in this period.</Text>;
-  return <View style={styles.card}>{rows.map((item) => <Pressable key={item.id} onPress={() => { releaseWebFocus(); router.push(`/money/account/${encodeURIComponent(item.id)}`); }} accessibilityRole="link" accessibilityLabel={`${item.name} ledger`} style={styles.breakdownRow}><View style={{ flex: 1 }}><Text style={styles.amount}>{item.name}</Text><Text style={styles.muted}>{item.type === 'product_cost' ? 'Product cost' : item.type === 'income' ? 'Income' : 'Other expense'}</Text></View><Text style={styles.amount}>{money(item.amount)}</Text><AppSymbol name="chevron" size={16} color="#52635E" /></Pressable>)}</View>;
+  return <View style={styles.card}>{rows.map((item) => <Pressable key={item.id} onPress={() => {
+    releaseWebFocus();
+    router.push({ pathname: '/reports/[name]', params: { name: 'general-ledger', account_code: item.id, start_date: start, as_of: end } });
+  }} accessibilityRole="link" accessibilityLabel={`${item.name} ledger`} style={styles.breakdownRow}><View style={{ flex: 1 }}><Text style={styles.amount}>{item.name}</Text><Text style={styles.muted}>{item.type === 'product_cost' ? 'Product cost' : item.type === 'income' ? 'Income' : 'Other expense'}</Text></View><Text style={styles.amount}>{money(item.amount)}</Text><AppSymbol name="chevron" size={16} color="#52635E" /></Pressable>)}</View>;
 }
 
 const styles = StyleSheet.create({
@@ -158,11 +167,7 @@ const styles = StyleSheet.create({
   rangeHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 }, rangeIcon: { width: 38, height: 38, borderRadius: 11, backgroundColor: '#DDF3EF', alignItems: 'center', justifyContent: 'center' }, rangeHeaderCopy: { flex: 1, gap: 2 }, rangeTitle: { color: '#15211F', fontSize: 15, fontWeight: '800' }, rangeHint: { color: '#52635E', fontSize: 11 },
   rangeChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, rangeChoice: { flexGrow: 1, minHeight: 40, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center', borderRadius: 10, borderWidth: 1, borderColor: '#DCE6E2' }, rangeChoiceActive: { backgroundColor: '#DDF3EF', borderColor: '#006D64' }, rangeChoiceText: { color: '#52635E', fontSize: 12, fontWeight: '600' }, rangeChoiceTextActive: { color: '#006D64', fontSize: 12, fontWeight: '800' },
   dates: { flexDirection: 'row', gap: 8 }, dateButton: { flex: 1, minWidth: 0, minHeight: 44, borderWidth: 1, borderColor: '#DCE6E2', borderRadius: 10, justifyContent: 'center', paddingHorizontal: 8 }, dateText: { color: '#15211F', fontSize: 12 }, rangeText: { color: '#52635E', fontSize: 12 },
-  totals: { backgroundColor: '#E8F5F1', borderRadius: 16, padding: 16, gap: 12 }, section: { color: '#15211F', fontSize: 17, fontWeight: '800', marginTop: 6 }, card: { backgroundColor: '#FFFFFF', borderRadius: 14, borderWidth: 1, borderColor: '#E5ECE9', padding: 15, gap: 10 },
-  list: { backgroundColor: '#FFFFFF', borderRadius: 14, borderWidth: 1, borderColor: '#E5ECE9', overflow: 'hidden' },
-  periodRow: { minHeight: 68, paddingHorizontal: 14, paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: '#EEF2F0', flexDirection: 'row', alignItems: 'center', gap: 8 },
-  periodCopy: { flex: 1, minWidth: 0, gap: 4 }, period: { color: '#006D64', fontSize: 14, fontWeight: '800' }, periodMeta: { color: '#52635E', fontSize: 11, lineHeight: 16 },
-  periodRight: { alignItems: 'flex-end', gap: 3 }, profit: { color: '#006D64', fontSize: 14, fontWeight: '800' }, loss: { color: '#A62925' }, profitCaption: { color: '#52635E', fontSize: 10 },
+  card: { backgroundColor: '#FFFFFF', borderRadius: 14, borderWidth: 1, borderColor: '#E5ECE9', padding: 15, gap: 10 },
   detail: { backgroundColor: '#F3F8F6', padding: 15, gap: 11, borderBottomWidth: 1, borderBottomColor: '#DCE6E2' }, detailTitle: { color: '#15211F', fontSize: 15, fontWeight: '800' }, detailSection: { color: '#15211F', fontSize: 13, fontWeight: '800', marginTop: 5 },
   showMore: { minHeight: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF', borderRadius: 12, borderWidth: 1, borderColor: '#E5ECE9' }, link: { color: '#006D64', fontSize: 13, fontWeight: '800' },
   saleBrowse: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DCE6E2', borderRadius: 12, padding: 13, gap: 5, minHeight: 62 },

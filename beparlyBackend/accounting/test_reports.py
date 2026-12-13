@@ -1,10 +1,20 @@
+from base64 import b64decode
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
+from zipfile import ZipFile
 
-from django.test import TestCase
+from openpyxl import load_workbook
+from PIL import Image
+from pypdf import PdfReader
+
+from django.core.files.base import ContentFile
+from django.test import TestCase, override_settings
 
 from accounts.models import AuthSession, Business, BusinessMember, User
 from .models import MoneyAccount
+from .report_documents import LAYOUTS
+from .report_renderers import MIME_TYPES
 from .services import cr, dr, ledger, post, setup_business
 from .formatting import decimal_text
 from products.models import Product, StockBatch
@@ -155,6 +165,135 @@ class FinancialSummaryTests(TestCase):
         self.assertEqual(first['closing_balance'], '51')
         self.assertEqual(second['closing_balance'], '51')
         self.assertEqual(Decimal(second['rows'][0]['running_balance']), Decimal('51'))
+
+        document = self.client.get(root + query + '&page=2&view=document', **self.headers).json()['document']
+        self.assertEqual(len(document['records']), 1)
+        self.assertEqual(document['records'][0]['values'][-1], '51')
+        # A user exporting from page two still gets the entire ledger in both formats.
+        for output in ('pdf', 'xlsx'):
+            response = self.client.get(root + 'export/' + query + f'&page=2&format={output}', **self.headers)
+            self.assertEqual(response.status_code, 200)
+            if output == 'pdf':
+                pdf = PdfReader(BytesIO(response.content))
+                self.assertGreater(len(pdf.pages), 1)
+                first = pdf.pages[0].extract_text()
+                last = pdf.pages[-1].extract_text()
+                self.assertIn('paged-0', first)
+                self.assertIn('Running balance', last)
+                self.assertIn('paged-50', last)
+            else:
+                sheet = load_workbook(BytesIO(response.content)).active
+                header = next(row for row in sheet.iter_rows() if row[0].value == 'Posting date')
+                first_row = header[0].row + 1
+                self.assertEqual(sheet.max_row - first_row + 1, 51)
+                self.assertEqual(sheet.cell(first_row, 6).value, 1)
+                self.assertEqual(sheet.cell(sheet.max_row, 6).value, 51)
+                self.assertEqual(sheet.cell(sheet.max_row, 6).data_type, 'n')
+                self.assertEqual(sheet.freeze_panes, f'A{first_row}')
+                self.assertTrue(sheet.auto_filter.ref)
+
+    def test_all_report_documents_export_as_pdf_and_xlsx(self):
+        prefix = f'/api/v1/businesses/{self.business.pk}/reports/'
+        cutoff = business_today(self.business).isoformat()
+        self.business.name = 'Report Shop · বাংলা'
+        self.business.save(update_fields=['name'])
+        for name, (title, columns) in LAYOUTS.items():
+            with self.subTest(report=name):
+                query = f'as_of={cutoff}'
+                if name == 'general-ledger':
+                    query = f'as_of={cutoff}&account_code={self.cash.code}'
+                response = self.client.get(f'{prefix}{name}/?{query}&view=document', **self.headers)
+                self.assertEqual(response.status_code, 200, response.content)
+                document = response.json()['document']
+                self.assertEqual(document['title'], title)
+                self.assertEqual(document['issued_on'], cutoff)
+                self.assertIsNone(document['logo'])
+                self.assertEqual(document['columns'], list(columns))
+                for output in ('pdf', 'xlsx'):
+                    response = self.client.get(f'{prefix}{name}/export/?{query}&format={output}', **self.headers)
+                    self.assertEqual(response.status_code, 200, response.content[:500])
+                    self.assertEqual(response['Content-Type'], MIME_TYPES[output])
+                    self.assertIn(f'.{output}"', response['Content-Disposition'])
+                    self.assertIn('no-store', response['Cache-Control'])
+                    if output == 'pdf':
+                        page_text = PdfReader(BytesIO(response.content)).pages[0].extract_text()
+                        self.assertIn(title, page_text)
+                        self.assertIn('Report Shop', page_text)
+                    else:
+                        sheet = load_workbook(BytesIO(response.content)).active
+                        self.assertEqual(sheet['A1'].value, self.business.name)
+                        self.assertEqual(sheet['A2'].value, title)
+
+    @override_settings(STORAGES={
+        'default': {'BACKEND': 'django.core.files.storage.InMemoryStorage'},
+        'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+    })
+    def test_company_logo_issue_date_and_pdf_print_palette(self):
+        original = BytesIO()
+        Image.new('RGB', (96, 40), '#0B9343').save(original, format='PNG')
+        self.business.logo.save('company-logo.png', ContentFile(original.getvalue()))
+        cutoff = '2026-01-31'
+        issue_date = business_today(self.business).isoformat()
+        root = f'/api/v1/businesses/{self.business.pk}/reports/balance-sheet/'
+        preview = self.client.get(f'{root}?as_of={cutoff}&view=document', **self.headers).json()['document']
+        self.assertEqual(preview['period'], f'As of {cutoff}')
+        self.assertEqual(preview['issued_on'], issue_date)
+        self.assertTrue(preview['logo'].startswith('data:image/png;base64,'))
+        with Image.open(BytesIO(b64decode(preview['logo'].split(',', 1)[1]))) as logo:
+            self.assertEqual(logo.convert('RGB').getpixel((0, 0)), (11, 147, 67))
+
+        response = self.client.get(f'{root}export/?as_of={cutoff}&format=pdf', **self.headers)
+        self.assertEqual(response.status_code, 200)
+        pdf = PdfReader(BytesIO(response.content))
+        self.assertIn(f'Issue date: {issue_date}', pdf.pages[0].extract_text())
+        self.assertEqual(len(pdf.pages[0].images), 1)
+        self.assertEqual(len(set(pdf.pages[0].images[0].image.convert('RGB').getpixel((0, 0)))), 1)
+        print_colors = [channels for channels, operator in pdf.pages[0].get_contents().operations
+                        if operator in (b'rg', b'RG')]
+        self.assertTrue(print_colors)
+        self.assertTrue(all(len(set(channels)) == 1 for channels in print_colors))
+
+        response = self.client.get(f'{root}export/?as_of={cutoff}&format=xlsx', **self.headers)
+        self.assertEqual(response.status_code, 200)
+        workbook = load_workbook(BytesIO(response.content))
+        self.assertEqual(workbook.active['A2'].value, self.business.name)
+        self.assertEqual(workbook.active['A4'].value, f'As of {cutoff}')
+        self.assertEqual(workbook.active['A5'].value, f'Issue date: {issue_date}')
+        with ZipFile(BytesIO(response.content)) as archive:
+            with Image.open(BytesIO(archive.read('xl/media/image1.png'))) as logo:
+                self.assertEqual(logo.convert('RGB').getpixel((0, 0)), (11, 147, 67))
+
+    def test_report_download_validates_access_and_unavailable_stock(self):
+        prefix = f'/api/v1/businesses/{self.business.pk}/reports/'
+        balance = prefix + 'balance-sheet/export/?format=pdf'
+        outsider = Business.objects.create(name='Other shop')
+        guest = User.objects.create_user(phone='01712345432', password='GuestPass#83')
+        BusinessMember.objects.create(user=guest, business=self.business, role=BusinessMember.EMPLOYEE)
+        guest_header = {'HTTP_AUTHORIZATION': f'Bearer {AuthSession.issue(guest)}'}
+        self.assertEqual(self.client.get(balance).status_code, 401)
+        self.assertEqual(self.client.get(balance, **guest_header).status_code, 403)
+        self.assertEqual(self.client.get(
+            f'/api/v1/businesses/{outsider.pk}/reports/balance-sheet/export/?format=xlsx', **self.headers).status_code, 404)
+        self.assertEqual(self.client.get(balance + '&as_of=no', **self.headers).status_code, 400)
+        self.assertEqual(self.client.get(prefix + 'balance-sheet/export/?format=csv', **self.headers).status_code, 400)
+        self.assertEqual(self.client.get(prefix + 'stock-valuation/export/?format=xlsx&as_of=2020-01-01',
+                                         **self.headers).status_code, 422)
+        self.assertEqual(self.client.get(prefix + 'ledger-accounts/?q=' + self.cash.code,
+                                         **self.headers).json()['accounts'][0]['code'], self.cash.code)
+        self.assertEqual(self.client.get(prefix + 'ledger-accounts/', **guest_header).status_code, 403)
+
+    def test_excel_keeps_exact_precision_and_user_text(self):
+        from .report_documents import build_document
+        from .report_renderers import render_xlsx
+
+        response = self.report()
+        response['rows'] = [{'date': '2026-01-01', 'description': '=1+2', 'amount': '123456789012345.1234567'}]
+        response['total'] = '123456789012345.1234567'
+        sheet = load_workbook(BytesIO(render_xlsx(build_document(self.business, 'expenses', response)))).active
+        last = sheet[sheet.max_row]
+        self.assertEqual(last[3].value, '=1+2')
+        self.assertEqual(last[3].data_type, 's')
+        self.assertEqual(last[4].value, '123456789012345.1234567')
 
     def test_inventory_reports_use_base_quantity_and_current_fifo_cost(self):
         location = StockLocation.objects.get(business=self.business, is_default=True)

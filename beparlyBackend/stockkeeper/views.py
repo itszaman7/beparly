@@ -12,7 +12,10 @@ from accounts.team_policy import (
     STOCK_VIEW, STOCK_WASTE, allows, allows_stock, uses_legacy_access,
 )
 from accounts.views import body, current_member, current_session, error, required_text
-from accounting.services import AccountingError
+from accounting.models import JournalEntry, MoneyAccount
+from accounting.services import (
+    AccountingError, ShopCashBalanceError, amount, command_uuid, opening_cash, setup_business, setup_shop_cash,
+)
 from audit.services import differences, record, snapshot
 
 from .models import StockLocation
@@ -92,13 +95,39 @@ def locations(request, business_id):
         return JsonResponse({
             'locations': [serialize(item) for item in items],
             'can_manage_locations': can_manage(member),
+            'assigned_shop_id': member.assigned_shop_id,
         })
     if not can_manage(member):
         return error('forbidden', 'You do not have permission to manage locations.', 403)
     try:
-        fields = parse_location_data(body(request), creating=True)
+        data = body(request)
+        opening = amount(data.pop('opening_cash', '0'), positive=False)
+        fields = parse_location_data(data, creating=True)
+        is_shop = fields['type'] == StockLocation.SHOP
+        if opening and not is_shop:
+            raise ValueError('Opening cash is available for shops only.')
+        if opening and not allows(member, 'money.manage_accounts'):
+            return error('forbidden', 'You need money account permission to record opening cash.', 403)
+        command_header = request.headers.get('X-Command-ID')
+        if opening and not command_header:
+            raise ValueError('Provide a command ID to record opening cash.')
+        command_id = command_uuid(command_header) if command_header else None
         with transaction.atomic():
+            Business.objects.select_for_update().get(pk=business_id)
+            if command_id:
+                prior = MoneyAccount.objects.filter(business_id=business_id, create_command_id=command_id).select_related('shop').first()
+                if prior:
+                    shop = prior.shop
+                    if (not shop or not is_shop or (shop.name, shop.address, shop.type, opening_cash(prior)) !=
+                            (fields['name'], fields.get('address', ''), fields['type'], opening)):
+                        raise ValueError('Retry creating this shop with its original details.')
+                    return JsonResponse({'location': serialize(shop)}, status=201)
+                if JournalEntry.objects.filter(business_id=business_id, command_id=command_id).exists():
+                    raise ValueError('Command ID has already been used.')
             location = StockLocation.objects.create(business_id=business_id, **fields)
+            if is_shop:
+                setup_business(member.business)
+                setup_shop_cash(location, opening=opening, command_id=command_id, actor=member.user)
             record(business_id=business_id, actor=current_session(request).user,
                    entity_type='location', entity_id=location.pk, subject=location.name, location_id=location.pk,
                    action='created', changes={'after': snapshot(location, LOCATION_FIELDS)})
@@ -132,15 +161,22 @@ def location_detail(request, business_id, location_id):
             location = StockLocation.objects.select_for_update().get(pk=location.pk)
             if location.is_default and fields.get('is_active') is False:
                 return error('default_location', 'The default location must stay active.', 409)
+            if (fields.get('is_active') is False or fields.get('type') == StockLocation.WAREHOUSE) and location.assigned_members.exists():
+                return error('assigned_shop', 'Reassign the employees at this shop before changing it.', 409)
             before = snapshot(location, LOCATION_FIELDS)
             for key, value in fields.items():
                 setattr(location, key, value)
             location.save()
+            if location.type == StockLocation.SHOP or before['type'] == StockLocation.SHOP:
+                setup_business(member.business)
+                setup_shop_cash(location)
             changes = differences(before, snapshot(location, LOCATION_FIELDS))
             if changes:
                 record(business_id=business_id, actor=current_session(request).user,
                        entity_type='location', entity_id=location.pk, subject=location.name, location_id=location.pk,
                        action='updated', changes=changes)
+    except ShopCashBalanceError as exc:
+        return error('shop_cash_balance', str(exc), 409)
     except ValueError as exc:
         return error('invalid_input', str(exc))
     except IntegrityError:

@@ -73,6 +73,36 @@ class SalePostingTests(TestCase):
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(response.json()['sale']['total'], '18.00')
 
+    def test_checkout_enforces_assigned_shop_and_preserves_original_retry(self):
+        from accounts.models import AuthSession, TeamRole
+
+        other = StockLocation.objects.create(business=self.business, name='East Shop', address='Dhaka')
+        employee = User.objects.create_user(phone='01812345678')
+        role = TeamRole.objects.create(business=self.business, name='Cashier',
+                                      permissions=['sales.post', 'sales.checkout_payment'])
+        member = BusinessMember.objects.create(business=self.business, user=employee,
+                  role=BusinessMember.EMPLOYEE, team_role=role, assigned_shop=other)
+        token = AuthSession.issue(employee)
+        command_id = str(uuid.uuid4())
+
+        def post():
+            return self.client.post(f'/api/v1/businesses/{self.business.pk}/sales/', self.payload(),
+                                    content_type='application/json', HTTP_AUTHORIZATION=f'Bearer {token}',
+                                    HTTP_X_COMMAND_ID=command_id)
+
+        rejected = post()
+        self.assertEqual(rejected.status_code, 403)
+        self.assertEqual(rejected.json()['error']['code'], 'assigned_shop')
+        self.assertFalse(Sale.objects.filter(business=self.business).exists())
+        member.assigned_shop = self.location
+        member.save(update_fields=['assigned_shop'])
+        accepted = post()
+        self.assertEqual(accepted.status_code, 201, accepted.content)
+        member.assigned_shop = other
+        member.save(update_fields=['assigned_shop'])
+        self.assertEqual(post().json()['sale']['id'], accepted.json()['sale']['id'])
+        self.assertEqual(Sale.objects.filter(business=self.business).count(), 1)
+
     def test_later_collection_requires_grant_and_respects_own_sales(self):
         from accounts.models import AuthSession, TeamRole
 

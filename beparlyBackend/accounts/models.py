@@ -95,12 +95,19 @@ class BusinessMember(models.Model):
     can_post_stock = models.BooleanField(default=True)
     can_manage_purchases = models.BooleanField(default=False)
     team_role = models.ForeignKey(TeamRole, on_delete=models.PROTECT, null=True, blank=True, related_name='members')
+    assigned_shop = models.ForeignKey('stockkeeper.StockLocation', on_delete=models.PROTECT,
+                                      null=True, blank=True, related_name='assigned_members')
     is_active = models.BooleanField(default=True)
 
     def clean(self):
         super().clean()
         if self.team_role_id and self.team_role.business_id != self.business_id:
             raise ValidationError({'team_role': 'Choose a role belonging to this business.'})
+        if self.assigned_shop_id and (
+            self.role != self.EMPLOYEE or self.assigned_shop.business_id != self.business_id
+            or self.assigned_shop.type != 'shop' or not self.assigned_shop.is_active
+        ):
+            raise ValidationError({'assigned_shop': 'Choose an active shop in this employee’s business.'})
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

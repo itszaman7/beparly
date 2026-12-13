@@ -7,6 +7,8 @@ from django.db import connection
 from django.test import TestCase
 
 from accounts.models import Business, BusinessMember, User
+from accounting.models import MoneyAccount, MoneyTransaction
+from accounting.services import balance, money_operation, setup_business
 
 from .models import StockLocation
 from .models import StockBalance, StockMovement
@@ -47,8 +49,10 @@ class LocationApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         return response.json()['token']
 
-    def request(self, method, path, token=None, data=None):
+    def request(self, method, path, token=None, data=None, command=None):
         headers = {'HTTP_AUTHORIZATION': f'Bearer {token}'} if token else {}
+        if command:
+            headers['HTTP_X_COMMAND_ID'] = str(command)
         payload = {'data': json.dumps(data), 'content_type': 'application/json'} if data is not None else {}
         return getattr(self.client, method)(path, **payload, **headers)
 
@@ -56,6 +60,88 @@ class LocationApiTests(TestCase):
         business = Business.objects.create(name='Addressed Shop', address='42 Bazaar Road, Dhaka')
         location = StockLocation.objects.get(business=business, is_default=True)
         self.assertEqual(location.address, business.address)
+
+    def test_shop_cash_opens_once_and_closes_after_transfer(self):
+        data = {'name': 'Counter Two', 'type': 'shop', 'address': 'Market Road', 'opening_cash': '1500.25'}
+        command = uuid.uuid4()
+        result = self.request('post', self.list_path, self.owner_token, data, command)
+        self.assertEqual(result.status_code, 201, result.content)
+        shop_id = result.json()['location']['id']
+        retry = self.request('post', self.list_path, self.owner_token, data, command)
+        self.assertEqual(retry.json()['location']['id'], shop_id)
+        mismatch = self.request('post', self.list_path, self.owner_token, {**data, 'opening_cash': '5'}, command)
+        self.assertEqual(mismatch.status_code, 400)
+        account = MoneyAccount.objects.get(shop_id=shop_id)
+        self.assertEqual(account.kind, 'cash')
+        self.assertEqual(balance(account.ledger_account), Decimal('1500.25'))
+        self.assertEqual(MoneyTransaction.objects.filter(account=account, kind='opening_balance').count(), 1)
+        self.assertEqual(MoneyAccount.objects.get(business=self.business, is_default=True).shop_id, self.default.pk)
+
+        detail = f'{self.list_path}{shop_id}/'
+        denied = self.request('patch', detail, self.owner_token, {'is_active': False})
+        self.assertEqual(denied.status_code, 409)
+        self.assertEqual(denied.json()['error']['code'], 'shop_cash_balance')
+        self.assertTrue(StockLocation.objects.get(pk=shop_id).is_active)
+        account.refresh_from_db()
+        self.assertTrue(account.is_active)
+        destination = MoneyAccount.objects.get(shop=self.default)
+        money_operation(self.business, self.owner, uuid.uuid4(), 'transfer', '1500.25', account, destination=destination)
+        self.assertEqual(self.request('patch', detail, self.owner_token, {'is_active': False}).status_code, 200)
+        account.refresh_from_db()
+        self.assertFalse(account.is_active)
+        self.assertFalse(account.ledger_account.is_active)
+        self.assertEqual(balance(account.ledger_account), 0)
+
+        accounts = f'/api/v1/businesses/{self.business.pk}/money/accounts/'
+        self.assertNotIn(str(account.pk), [row['id'] for row in self.request(
+            'get', accounts + '?purpose=transfer', self.owner_token).json()['accounts']])
+        history = self.request('get', accounts + f'{account.pk}/ledger/', self.owner_token).json()
+        self.assertFalse(history['account']['is_active'])
+        self.assertEqual(len(history['transactions']), 2)
+        with self.assertRaisesMessage(ValueError, 'Choose an active money account.'):
+            money_operation(self.business, self.owner, uuid.uuid4(), 'owner_contribution', '10', account)
+        self.assertEqual(self.request('patch', detail, self.owner_token, {
+            'is_active': True, 'name': 'Counter East',
+        }).status_code, 200)
+        account.refresh_from_db()
+        self.assertTrue(account.is_active)
+        self.assertTrue(account.ledger_account.is_active)
+        self.assertEqual(account.name, 'Cash · Counter East')
+        self.assertEqual(MoneyTransaction.objects.filter(account=account, kind='opening_balance').count(), 1)
+
+    def test_warehouse_has_no_cash_and_location_access_cannot_post_opening_money(self):
+        warehouse = {'name': 'Godown', 'type': 'warehouse', 'address': ''}
+        rejected = self.request('post', self.list_path, self.owner_token, {**warehouse, 'opening_cash': '50'})
+        self.assertEqual(rejected.status_code, 400)
+        created = self.request('post', self.list_path, self.owner_token, warehouse)
+        self.assertEqual(created.status_code, 201)
+        self.assertFalse(MoneyAccount.objects.filter(shop_id=created.json()['location']['id']).exists())
+        shop = {'name': 'Staff Counter', 'type': 'shop', 'address': 'Market Road', 'opening_cash': '50'}
+        self.assertEqual(self.request('post', self.list_path, self.outsider_token, shop).status_code, 404)
+        self.assertEqual(self.request('post', self.list_path, self.staff_token, shop).status_code, 403)
+        self.assertFalse(StockLocation.objects.filter(business=self.business, name=shop['name']).exists())
+
+    def test_cash_backfill_keeps_legacy_money_with_original_shop(self):
+        setup_business(self.business)
+        legacy = MoneyAccount.objects.get(business=self.business, is_default=True)
+        opening = money_operation(self.business, self.owner, uuid.uuid4(), 'opening_balance', '105.30',
+                                  legacy, allow_opening=True)
+        MoneyAccount.objects.filter(pk=legacy.pk).update(shop=None)
+        StockLocation.objects.filter(pk=self.default.pk).update(is_default=False)
+        second = StockLocation.objects.create(business=self.business, name='New Default', is_default=True)
+        inactive = StockLocation.objects.create(business=self.business, name='Old Store', is_active=False)
+        warehouse = StockLocation.objects.create(business=self.business, name='Warehouse', type=StockLocation.WAREHOUSE)
+
+        migration = import_module('accounting.migrations.0014_shop_cash_accounts')
+        for _ in range(2):
+            migration.add_shop_accounts(apps, SimpleNamespace(connection=connection))
+        legacy.refresh_from_db()
+        self.assertEqual(legacy.shop_id, self.default.pk)
+        self.assertEqual(opening.account_id, legacy.pk)
+        self.assertEqual(balance(legacy.ledger_account), Decimal('105.30'))
+        self.assertEqual(balance(MoneyAccount.objects.get(shop=second).ledger_account), 0)
+        self.assertFalse(MoneyAccount.objects.get(shop=inactive).is_active)
+        self.assertFalse(MoneyAccount.objects.filter(shop=warehouse).exists())
 
     def test_default_location_for_each_business_and_list_isolation(self):
         self.assertEqual(StockLocation.objects.filter(business=self.business, is_default=True).count(), 1)

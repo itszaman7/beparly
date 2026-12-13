@@ -235,8 +235,33 @@ class AccountApiTests(TestCase):
         self.assertTrue(BusinessMember.objects.filter(business_id=second['id'], user__phone='01712345678',
                                                       role=BusinessMember.OWNER).exists())
         self.assertEqual(StockLocation.objects.get(business_id=second['id'], is_default=True).address, '12 Market Road')
-        self.assertTrue(MoneyAccount.objects.filter(business_id=second['id'], is_default=True).exists())
+        self.assertEqual(MoneyAccount.objects.get(business_id=second['id'], is_default=True).shop_id,
+                         StockLocation.objects.get(business_id=second['id'], is_default=True).pk)
         self.assertEqual(JournalEntry.objects.filter(business_id=second['id']).count(), 0)
+        self.assertEqual(len(self.client.get('/api/v1/businesses/', HTTP_AUTHORIZATION=f'Bearer {token}').json()['businesses']), 2)
+
+    def test_independent_shop_posts_opening_cash_once(self):
+        from decimal import Decimal
+        from uuid import uuid4
+
+        from accounting.models import MoneyAccount, MoneyTransaction
+        from accounting.services import balance
+
+        token = self.create_user_token()
+        first = self.create_business(token, 'First shop')
+        payload = {'name': 'New shop', 'address': 'Market Road', 'opening_cash': '320.75'}
+        headers = {'HTTP_AUTHORIZATION': f'Bearer {token}', 'HTTP_X_COMMAND_ID': str(uuid4())}
+        path = '/api/v1/businesses/'
+        response = self.client.post(path, payload, content_type='application/json', **headers)
+        self.assertEqual(response.status_code, 201, response.content)
+        second = response.json()['business']['id']
+        retry = self.client.post(path, payload, content_type='application/json', **headers)
+        self.assertEqual(retry.json()['business']['id'], second)
+        account = MoneyAccount.objects.get(business_id=second, is_default=True)
+        self.assertEqual(account.shop.business_id, second)
+        self.assertEqual(balance(account.ledger_account), Decimal('320.75'))
+        self.assertEqual(MoneyTransaction.objects.filter(account=account, kind='opening_balance').count(), 1)
+        self.assertEqual(balance(MoneyAccount.objects.get(business_id=first, is_default=True).ledger_account), 0)
         self.assertEqual(len(self.client.get('/api/v1/businesses/', HTTP_AUTHORIZATION=f'Bearer {token}').json()['businesses']), 2)
 
     def test_shop_creation_rejects_unowned_users_and_invalid_payloads(self):
@@ -250,7 +275,7 @@ class AccountApiTests(TestCase):
         employee_token = AuthSession.issue(employee)
         self.assertEqual(self.post_json(path, {'name': 'Staff shop', 'address': 'Dhaka'}, employee_token).status_code, 403)
         for payload in ({'name': '', 'address': 'Dhaka'}, {'name': 'No address', 'address': ' '},
-                        {'name': 'With cash', 'address': 'Dhaka', 'opening_cash': '1500.25'}):
+                        {'name': 'Invalid cash', 'address': 'Dhaka', 'opening_cash': '-1500.25'}):
             with self.subTest(payload=payload):
                 self.assertEqual(self.post_json(path, payload, token).status_code, 400)
         self.assertEqual(Business.objects.count(), 1)

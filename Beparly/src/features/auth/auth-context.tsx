@@ -21,6 +21,8 @@ type AuthContextValue = {
   refreshBusinesses: (preferredBusinessId?: number) => Promise<void>;
   signIn: (phone: string, password: string) => Promise<void>;
   selectBusiness: (businessId: number) => void;
+  preferredShopId: number | null;
+  selectShop: (shopId: number) => void;
   signOut: () => Promise<void>;
 };
 
@@ -41,6 +43,7 @@ function newSession(result: AuthResult, preferredBusinessId?: number | null): No
       permissions: business.permissions,
       uses_legacy_access: business.uses_legacy_access,
       permission_revision: business.permission_revision,
+      assigned_shop_id: business.assigned_shop_id,
     } : null,
   };
 }
@@ -49,8 +52,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<AuthState>(null);
   const [restoring, setRestoring] = useState(true);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [shopPreferences, setShopPreferences] = useState<Record<string, number | null>>({});
+  const shopScope = session?.account ? `${session.user.id}.${session.account.business.id}` : null;
   setCurrencySymbolVisible(session?.account?.business.show_currency_symbol ?? true);
   const restoreGeneration = useRef(0);
+
+  useEffect(() => {
+    if (!shopScope) return;
+    let active = true;
+    void sessionStorage.shopPreference(shopScope).then((id) => {
+      if (active) setShopPreferences(current => shopScope in current ? current : { ...current, [shopScope]: id });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [shopScope]);
 
   const retryRestore = useCallback(async () => {
     const generation = ++restoreGeneration.current;
@@ -141,6 +155,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     session,
     restoring,
     restoreError,
+    preferredShopId: shopScope ? shopPreferences[shopScope] ?? null : null,
+    selectShop(shopId) {
+      if (!shopScope) return;
+      setShopPreferences(current => ({ ...current, [shopScope]: shopId }));
+      void sessionStorage.saveShopPreference(shopScope, shopId).catch(() => {});
+    },
     retryRestore,
     async refreshBusinesses(preferredBusinessId) {
       if (!session) return;
@@ -167,6 +187,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         permissions: business.permissions,
         uses_legacy_access: business.uses_legacy_access,
         permission_revision: business.permission_revision,
+        assigned_shop_id: business.assigned_shop_id,
       } });
       void sessionStorage.saveBusinessId(businessId);
     },
@@ -178,7 +199,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await sessionStorage.clear();
       try { await api.logout(token); } catch { /* Local logout must work offline. */ }
     },
-  }), [session, restoring, restoreError, retryRestore, acceptAuth]);
+  }), [session, restoring, restoreError, retryRestore, acceptAuth, shopScope, shopPreferences]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

@@ -47,13 +47,16 @@ const err = (cause: unknown) => cause instanceof Error ? cause.message : 'Please
 export function PurchaseFlowScreen() {
   const keyboardVisible = useKeyboardVisible();
   const { id, locationId } = useLocalSearchParams<{ id?: string; locationId?: string }>();
-  const { session } = useAuth();
+  const { session, preferredShopId } = useAuth();
+  const [shopAssignment, setShopAssignment] = useState<number | null | undefined>(undefined);
+  const assignedShopId = shopAssignment === undefined ? session?.account?.assigned_shop_id : shopAssignment;
   const business = session?.account?.business.id;
   const draftKey = id ?? 'new';
   const [readyKey, setReadyKey] = useState('');
   const ready = !!business && readyKey === `${business}:${draftKey}`;
   const [stage, setStage] = useState<Stage>('picker');
   const [draft, setDraft] = useState<Stored>(initial);
+  const receivingLocation = !id && !draft.serverId && assignedShopId ? String(assignedShopId) : draft.location;
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<PurchaseCatalogItem[]>([]);
   const [nextPage, setNextPage] = useState<number | null>(null);
@@ -209,12 +212,15 @@ export function PurchaseFlowScreen() {
     const businessId = session.account.business.id;
     void Promise.all([api.locations(session.token, businessId), api.purchasePaymentAccounts(session.token, businessId)])
       .then(([place, cash]) => {
+        setShopAssignment(place.assigned_shop_id);
         setLocations(place.locations); setAccounts(cash.accounts);
-        setDraft(current => ({ ...current, location: current.location || String(place.locations.find(row => row.is_default)?.id || ''),
+        const preferred = place.locations.find(row => row.is_active && row.id === preferredShopId)
+          ?? place.locations.find(row => row.is_default);
+        setDraft(current => ({ ...current, location: current.location || (id ? '' : String(preferred?.id ?? '')),
           accountId: current.accountId || cash.accounts.find(row => row.is_default)?.id || '' }));
       }).catch(cause => setError(err(cause)));
     void loadSuppliers();
-  }, [loadSuppliers, session]));
+  }, [id, loadSuppliers, preferredShopId, session]));
   useEffect(() => {
     if (!supplierPickerOpen) return;
     const timer = setTimeout(() => { void loadSuppliers(supplierQuery.trim()); }, 250);
@@ -326,13 +332,14 @@ export function PurchaseFlowScreen() {
       if (!result.canceled && result.assets[0]) setSupplierImage(result.assets[0].uri);
     } catch { setError('Could not select a supplier photo.'); }
   };
-  const payload = (): PurchaseInput => ({ supplier_id: draft.supplier, location_id: Number(draft.location), notes: draft.notes,
+  const payload = (): PurchaseInput => ({ supplier_id: draft.supplier, location_id: Number(receivingLocation), notes: draft.notes,
     lines: draft.lines.map(line => ({ product_id: line.item.product_id, variant_id: line.item.variant_id,
       ...(line.unitId && { unit_id: line.unitId }), ...(line.batchId && { batch_id: line.batchId }),
       quantity: line.quantity, unit_cost: line.unitCost })) });
   const submit = async (complete: boolean) => {
     if (!session?.account || !business) return;
-    if (!draft.lines.length || !draft.supplier || !draft.location) { setError('Select products, supplier and receiving location.'); return; }
+    if (!draft.lines.length || !draft.supplier || !receivingLocation) { setError('Select products, supplier and receiving location.'); return; }
+    if (assignedShopId && Number(receivingLocation) !== assignedShopId) { setError('This draft belongs to another shop. Ask a manager to handle it.'); return; }
     if (draft.lines.length > 1000) { setError('A purchase can contain at most 1,000 lines.'); return; }
     if (draft.lines.some(line => !validQuantity(line.quantity) || !validCost(line.unitCost) ||
       lineAmountCents(line.quantity, line.unitCost) === null ||
@@ -367,8 +374,9 @@ export function PurchaseFlowScreen() {
         const saved = await api.createPurchase(session.token, business, input, draftCommand.current);
         serverId = saved.purchase.id;
         savedInput.current = JSON.stringify(input);
-        change({ serverId });
-        if (id) await savePurchaseDraft(business, draftKey, JSON.stringify({ ...draft, serverId }));
+        const savedLocation = String(saved.purchase.location_id);
+        change({ serverId, location: savedLocation });
+        if (id) await savePurchaseDraft(business, draftKey, JSON.stringify({ ...draft, serverId, location: savedLocation }));
       }
       await uploadPendingAttachments(session.token, business, 'purchase', serverId, attachments);
       setAttachments([]);
@@ -460,9 +468,12 @@ export function PurchaseFlowScreen() {
           <Text style={styles.meta}>{chosenSupplier?.phone || 'Choose an existing supplier'}</Text></View>
         <AppSymbol name="chevron" size={20} color="#006D64" /></Pressable>
       <Pressable onPress={() => { setSupplierMoreOpen(false); setSupplierAdd(true); }}><Text style={styles.link}>+ Quick add supplier</Text></Pressable>
-      <Text style={styles.sectionTitle}>Receive at *</Text><View style={styles.optionsRow}>{locations.filter(row => row.is_active).map(row =>
-        <Pressable key={row.id} style={[styles.pill, draft.location === String(row.id) && styles.selected]}
-          onPress={() => change({ location: String(row.id) })}><Text style={styles.pillText}>{row.name}</Text></Pressable>)}</View>
+      <Text style={styles.sectionTitle}>Receive at *</Text>
+      {assignedShopId ? <Text style={styles.pillText}>{locations.find(row => String(row.id) === receivingLocation)?.name
+        ?? 'Assigned shop'}{Number(receivingLocation) === assignedShopId ? ' · Assigned shop' : ' · Outside your assigned shop'}</Text>
+        : <View style={styles.optionsRow}>{locations.filter(row => row.is_active).map(row =>
+          <Pressable key={row.id} style={[styles.pill, receivingLocation === String(row.id) && styles.selected]}
+            onPress={() => change({ location: String(row.id) })}><Text style={styles.pillText}>{row.name}</Text></Pressable>)}</View>}
       <View style={styles.summary}><Text style={styles.sectionTitle}>Purchase summary</Text>
         <View style={styles.optionsRow}>{draft.lines.slice(0, 5).map(line => <Pressable key={line.id}
           accessibilityRole="button" accessibilityLabel={`Preview ${line.item.name}`} onPress={() => setPreviewItem(line.item)}>

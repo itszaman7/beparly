@@ -171,7 +171,7 @@ def render_delivery_challan(sale, paper=None):
         draw(_money(value, symbol), right, y, 8, 'right')
         y -= 5 * mm
     y -= 3 * mm
-    words = amount_in_words(sale.total) if symbol else ''
+    words = amount_in_words(sale.total)
     draw('Tk in words:', left, y, 8)
     y = wrapped(words, left + 22 * mm, y, table_width - 23 * mm, 8) - 2 * mm
     signature_y = max(margin + 10 * mm, y - 17 * mm)

@@ -1,3 +1,4 @@
+import { randomUUID } from 'expo-crypto';
 import { router } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
@@ -9,6 +10,8 @@ import { api } from '@/services/api';
 
 export default function NewBusinessScreen() {
   const { session, refreshBusinesses } = useAuth();
+  const [openingCash, setOpeningCash] = useState('');
+  const [commandId] = useState(randomUUID);
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
   const [phone, setPhone] = useState('');
@@ -29,8 +32,8 @@ export default function NewBusinessScreen() {
       let businessId = createdBusinessId;
       if (!businessId) {
         const { business } = await api.createBusiness(session.token, {
-          name: name.trim(), address: address.trim(), phone: phone.trim(),
-        });
+          name: name.trim(), address: address.trim(), phone: phone.trim(), opening_cash: openingCash.trim() || '0',
+        }, commandId);
         businessId = business.id;
         setCreatedBusinessId(businessId);
       }
@@ -55,6 +58,10 @@ export default function NewBusinessScreen() {
         <Text style={styles.label}>Shop address</Text>
         <TextInput value={address} onChangeText={setAddress} maxLength={255} style={[styles.input, styles.address]}
           placeholder="Street, market or area" accessibilityLabel="Shop address" multiline editable={!busy && !createdBusinessId} />
+        <Text style={styles.label}>Opening cash (৳, optional)</Text>
+        <TextInput style={styles.input} value={openingCash} onChangeText={setOpeningCash} inputMode="decimal"
+          placeholder="0.00" accessibilityLabel="Opening cash" editable={!busy && !createdBusinessId} />
+        <Text style={styles.hint}>Enter the cash already in this shop when it starts using GotiBooks.</Text>
         <Text style={styles.label}>Shop phone (optional)</Text>
         <TextInput value={phone} onChangeText={setPhone} maxLength={20} style={styles.input}
           placeholder="Phone number" accessibilityLabel="Shop phone" keyboardType="phone-pad" editable={!busy && !createdBusinessId} />

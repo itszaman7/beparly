@@ -144,7 +144,7 @@ export default function SaleDocument() {
       ? <View style={styles.preview}>{createElement('iframe', { title: 'Printable document', src: source, style: { width: '100%', height: '100%', border: 0 } })}</View>
       : <View style={styles.ready}><Text style={styles.readyTitle}>PDF ready</Text><Text style={styles.muted}>Share or print the finalized {format}.</Text></View>
       : !error ? <Text style={styles.muted}>Generating document…</Text> : null}
-    {source && loaded.offline && <Text style={styles.muted}>Saved copy. Reconnect to share or check for updates.</Text>}
+    {source && loaded.offline ? <Text style={styles.muted}>Saved copy. Reconnect to share or check for updates.</Text> : null}
     {source ? <View style={styles.actions}>
       {canShare && !loaded.offline && <Pressable style={styles.primary} disabled={busy} onPress={() => void share()}><Text style={styles.primaryText}>{Platform.OS === 'web' ? 'Share / download PDF' : 'Share PDF'}</Text></Pressable>}
       {canShare && Platform.OS === 'web' ? <Pressable style={styles.secondary} onPress={downloadWeb}><Text style={styles.secondaryText}>Download</Text></Pressable> : null}

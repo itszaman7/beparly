@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import { File as ExpoFile, UploadType } from 'expo-file-system';
+import type { ReportDocument, ReportFormat } from '@/features/reports/document-types';
 
 export type Account = {
   user: { id: number; name: string; phone: string; avatar_url: string | null };
@@ -8,6 +9,7 @@ export type Account = {
   permissions?: string[];
   uses_legacy_access?: boolean;
   permission_revision?: string;
+  assigned_shop_id?: number | null;
   can_manage_purchases?: boolean;
 };
 
@@ -15,10 +17,10 @@ export type LabelPrintSettings = { paper: '4x6' | '4x6_metric' | '2x4' | 'custom
   horizontal_offset_mm: number; vertical_offset_mm: number; scale_percent: number; inner_padding_mm: number;
   rotation: 0 | 90 | 180 | 270; safe_margin_mm: number };
 
-export type BusinessProfile = Account['business'] & { role: Account['role']; can_manage_purchases?: boolean; permissions?: string[]; permission_revision?: string; uses_legacy_access?: boolean };
+export type BusinessProfile = Account['business'] & { role: Account['role']; can_manage_purchases?: boolean; permissions?: string[]; permission_revision?: string; uses_legacy_access?: boolean; assigned_shop_id?: number | null };
 export type BusinessSwitcherStat = { business_id: number; products: number; locations: number };
 export type AuthResult = { token: string; user: Account['user']; businesses: BusinessProfile[]; authorization_expires_at?: string };
-export type Employee = { id: number; name: string; phone: string; can_manage_locations: boolean; can_post_stock: boolean; can_manage_purchases: boolean; is_active?: boolean; team_role_id?: number | null; can_manage?: boolean; uses_legacy_access?: boolean };
+export type Employee = { id: number; name: string; phone: string; can_manage_locations: boolean; can_post_stock: boolean; can_manage_purchases: boolean; is_active?: boolean; team_role_id?: number | null; can_manage?: boolean; uses_legacy_access?: boolean; assigned_shop_id?: number | null };
 export type TeamRole = { id: number; name: string; permissions: string[]; revision: number; preserves_legacy_access?: boolean };
 export type Supplier = { id: string; name: string; phone: string; address: string; area: string; district: string; notes: string; payment_terms: string; image_url: string | null; to_pay: string; supplier_advance: string; supplier_ledger_id?: string | null; opening_payables?: { id: string; amount: string; paid: string; due: string }[] };
 export type PurchaseLineInput = { product_id: string; variant_id?: string; unit_id?: string; batch_id?: string; quantity: string; unit_cost: string };
@@ -87,15 +89,16 @@ export type ProductUnit = { id: string; name: string; factor: string; selling_pr
 export type StockBatch = { id: string; lot_code: string; expires_on: string | null; location_id: number | null; location: string; physical: string; sellable: string; status: 'ok' | 'expired' | 'expiring_soon' };
 export type ProductMovement = { id: string; type: string; quantity_change: string; location: string; location_id: number; batch: string | null; batch_id: string | null; reason: string; created_at: string };
 export type AuditEvent = { id: string; entity_type: string; entity_id: string; subject: string; location_id: number | null; action: string; changes: Record<string, unknown>; actor: string; created_at: string };
-export type MoneyAccount = { id: string; name: string; kind: 'cash' | 'bank' | 'wallet' | 'other'; masked_reference: string; is_default: boolean; is_active: boolean; balance: string; created_at: string };
+export type MoneyAccount = { id: string; name: string; kind: 'cash' | 'bank' | 'wallet' | 'other'; masked_reference: string; is_default: boolean; is_active: boolean; shop_id?: number | null; balance: string; created_at: string };
 export type PurchasePaymentAccount = Pick<MoneyAccount, 'id' | 'name' | 'kind' | 'masked_reference' | 'is_default' | 'is_active' | 'balance'>;
 export type MoneyTransaction = { id: string; kind: string; amount: string; account_id: string; destination_id: string | null; contact_id: string | null; note: string; reference: string; event_date: string; created_at: string; reversed: boolean };
 export type MoneyLedgerEntry = MoneyTransaction & { debit: string; credit: string; change: string; direction: 'in' | 'out' };
 export type FinancialAmounts = { income: string; product_cost: string; other_expenses: string; profit_loss: string };
-export type FinancialSummary = { start_date: string; end_date: string; group_by: 'day' | 'month' | 'year'; rows: ({ period: string; has_activity: boolean } & FinancialAmounts)[]; totals: FinancialAmounts; profit_metrics?: { net_sales: string; other_income: string; gross_profit: string }; breakdown: { income: { id: string; name: string; type: string; amount: string }[]; expenses: { id: string; name: string; type: string; amount: string }[] } };
+export type FinancialSummary = { document?: ReportDocument; start_date: string; end_date: string; group_by: 'day' | 'month' | 'year'; rows: ({ period: string; has_activity: boolean } & FinancialAmounts)[]; totals: FinancialAmounts; profit_metrics?: { net_sales: string; other_income: string; gross_profit: string }; breakdown: { income: { id: string; name: string; type: string; amount: string }[]; expenses: { id: string; name: string; type: string; amount: string }[] } };
 export type ReportResponse = { start_date?: string; end_date?: string; as_of?: string; total?: string; total_quantity?: string; total_cost?: string; total_outstanding?: string; value?: string; ledger_value?: string | null; expired_awaiting_disposal?: string; expired_awaiting_disposal_cost?: string; recognized_write_off_quantity?: string; recognized_write_off_cost?: string; available?: boolean; reason?: string; reconciled?: boolean | null; next_page?: number | null; page?: number; rows?: Record<string, unknown>[]; buckets?: Record<string, string>; advances?: string; groups?: Record<string, { id: string; name: string; amount: string }[]>; assets?: string; liabilities?: string; equity?: string; current_earnings?: string; total_debit?: string; total_credit?: string; opening_balance?: string; closing_balance?: string; account?: { id: string; name: string; type: string }; totals?: FinancialAmounts; profit_metrics?: FinancialSummary['profit_metrics'] };
 export type ReportSalePreview = { sale_id: string; sale_number: string; customer_id: string | null; customer_name: string; products: { name: string; variant: string; quantity: string; unit: string }[]; product_count: number; sale_total: string; sale_status: string; posted_date?: string; invoice_date?: string };
-export type ReportSalesResponse = { start_date: string | null; end_date: string | null; as_of: string | null; rows: ReportSalePreview[]; page: number; next_page: number | null };
+export type ReportSalesResponse = { document?: ReportDocument; start_date: string | null; end_date: string | null; as_of: string | null; rows: ReportSalePreview[]; page: number; next_page: number | null };
+export type ReportAccount = { code: string; name: string; type: string };
 export type SalesHubSummary = { completed_sales: number; collected_against_sales: string; customer_due: string;
   last_seven_days: { date: string; amount: string; count: number }[] };
 export type DashboardActivityRecord = { id: string; kind: 'sale' | 'purchase'; number: string; party_name: string;
@@ -109,7 +112,7 @@ export type QuotationRecord = { id: string; number: string; status: 'draft' | 'p
 export type QuotationSaleDraft = { id: string; quotation_id: string; payload: QuotationInput };
 
 export class ApiError extends Error {
-  constructor(message: string, public status: number) {
+  constructor(message: string, public status: number, public code?: string) {
     super(message);
   }
 }
@@ -149,7 +152,7 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELE
   }
   const result = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new ApiError(result?.error?.message ?? 'Something went wrong. Please try again.', response.status);
+    throw new ApiError(result?.error?.message ?? 'Something went wrong. Please try again.', response.status, result?.error?.code);
   }
   if (!result) throw new ApiError('The server returned an unexpected response.', response.status);
   return result as T;
@@ -278,8 +281,8 @@ export const api = {
     request<{ user: Account['user'] }>('auth/profile/image/', 'DELETE', undefined, token),
   logout: (token: string) => request<{ ok: boolean }>('auth/logout/', 'POST', {}, token),
   businesses: (token: string) => request<{ user: Account['user']; businesses: BusinessProfile[] }>('businesses/', 'GET', undefined, token),
-  createBusiness: (token: string, data: { name: string; address: string; phone?: string }) =>
-    request<{ business: BusinessProfile }>('businesses/', 'POST', data, token),
+  createBusiness: (token: string, data: { name: string; address: string; phone?: string; opening_cash?: string }, commandId?: string) =>
+    request<{ business: BusinessProfile }>('businesses/', 'POST', data, token, commandId),
   businessSwitcherSummary: (token: string) => request<{ businesses: BusinessSwitcherStat[] }>('businesses/switcher-summary/', 'GET', undefined, token),
   dashboardActivity: (token: string, businessId: number) =>
     request<{ activity: DashboardActivityRecord[] }>(`businesses/${businessId}/dashboard-activity/`, 'GET', undefined, token),
@@ -289,6 +292,8 @@ export const api = {
   uploadBusinessLogo,
   removeBusinessLogo: (token: string, businessId: number) => request<{ logo_url: null }>(`businesses/${businessId}/logo/`, 'DELETE', undefined, token),
   employees: (token: string, businessId: number) => request<{ employees: Employee[] }>(`businesses/${businessId}/employees/`, 'GET', undefined, token),
+  assignEmployeeShop: (token: string, businessId: number, userId: number, shopId: number | null) =>
+    request<{ id: number; assigned_shop_id: number | null }>(`businesses/${businessId}/employees/${userId}/shop/`, 'PATCH', { assigned_shop_id: shopId }, token),
   teamRoles: (token: string, businessId: number) =>
     request<{ roles: TeamRole[]; permissions: string[] }>(`businesses/${businessId}/team/roles/`, 'GET', undefined, token),
   inviteEmployee: (token: string, businessId: number, phone: string, roleId: number) =>
@@ -350,11 +355,11 @@ export const api = {
   cancelPurchase: (token: string, businessId: number, id: string, reason: string, commandId: string) =>
     request<{ purchase: PurchaseRecord }>(`businesses/${businessId}/purchases/${id}/cancel/`, 'POST', { reason }, token, commandId),
   locations: (token: string, businessId: number) =>
-    request<{ locations: StockLocation[]; can_manage_locations: boolean }>(`businesses/${businessId}/locations/`, 'GET', undefined, token),
+    request<{ locations: StockLocation[]; can_manage_locations: boolean; assigned_shop_id?: number | null }>(`businesses/${businessId}/locations/`, 'GET', undefined, token),
   location: (token: string, businessId: number, locationId: number) =>
     request<{ location: StockLocation; can_manage_locations: boolean }>(`businesses/${businessId}/locations/${locationId}/`, 'GET', undefined, token),
-  createLocation: (token: string, businessId: number, data: LocationInput) =>
-    request<{ location: StockLocation }>(`businesses/${businessId}/locations/`, 'POST', data, token),
+  createLocation: (token: string, businessId: number, data: LocationInput & { opening_cash?: string }, commandId?: string) =>
+    request<{ location: StockLocation }>(`businesses/${businessId}/locations/`, 'POST', data, token, commandId),
   updateLocation: (token: string, businessId: number, locationId: number, data: Partial<LocationInput> & { is_active?: boolean }) =>
     request<{ location: StockLocation }>(`businesses/${businessId}/locations/${locationId}/`, 'PATCH', data, token),
   setDefaultLocation: (token: string, businessId: number, locationId: number) =>
@@ -449,12 +454,21 @@ export const api = {
     const query = new URLSearchParams(); if (startDate) query.set('start_date', startDate); if (endDate) query.set('end_date', endDate);
     return request<{ account: MoneyAccount & { type?: string }; opening_balance: string; total_in: string; total_out: string; total_debit: string; total_credit: string; change: string; closing_balance: string; transactions: MoneyLedgerEntry[]; truncated: boolean }>(`businesses/${businessId}/money/accounts/${accountId}/ledger/${query.size ? `?${query}` : ''}`, 'GET', undefined, token);
   },
-  financialSummary: (token: string, businessId: number, startDate: string, endDate: string, groupBy: 'day' | 'month' | 'year') =>
-    request<FinancialSummary>(`businesses/${businessId}/reports/financial-summary/?start_date=${startDate}&end_date=${endDate}&group_by=${groupBy}`, 'GET', undefined, token),
+  financialSummary: (token: string, businessId: number, startDate: string, endDate: string, groupBy: 'day' | 'month' | 'year', preview = false) =>
+    request<FinancialSummary>(`businesses/${businessId}/reports/financial-summary/?start_date=${startDate}&end_date=${endDate}&group_by=${groupBy}${preview ? '&view=document' : ''}`, 'GET', undefined, token),
   report: (token: string, businessId: number, name: string, params: URLSearchParams) =>
-    request<ReportResponse>(`businesses/${businessId}/reports/${name}/?${params}`, 'GET', undefined, token),
+    request<ReportResponse & { document?: ReportDocument }>(`businesses/${businessId}/reports/${name}/?${params}`, 'GET', undefined, token),
   reportSales: (token: string, businessId: number, params: URLSearchParams) =>
     request<ReportSalesResponse>(`businesses/${businessId}/reports/sales/?${params}`, 'GET', undefined, token),
+  reportAccounts: (token: string, businessId: number, search: string) =>
+    request<{ accounts: ReportAccount[]; more: boolean }>(`businesses/${businessId}/reports/ledger-accounts/?q=${encodeURIComponent(search)}`, 'GET', undefined, token),
+  reportExportUrl: (businessId: number, name: string, params: URLSearchParams, format: ReportFormat) => {
+    const query = new URLSearchParams(params);
+    query.delete('page');
+    query.delete('view');
+    query.set('format', format);
+    return `${apiBaseUrl()}/api/v1/businesses/${businessId}/reports/${name}/export/?${query}`;
+  },
   rescheduleDue: (token: string, businessId: number, kind: 'sale' | 'purchase', id: string, dueDate: string, reason: string, commandId: string) =>
     request<{ change_id: number; due_date: string; effective_on: string }>(`businesses/${businessId}/dues/${kind}/${id}/reschedule/`, 'POST', { due_date: dueDate, reason }, token, commandId),
   postMoneyTransaction: (token: string, businessId: number, data: { kind: string; amount: string; account_id: string; destination_id?: string; contact_id?: string; category_id?: number; note?: string; reference?: string; event_date?: string }, commandId: string) =>

@@ -147,6 +147,8 @@ class MoneyAccount(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     business = models.ForeignKey('accounts.Business', on_delete=models.PROTECT)
     ledger_account = models.OneToOneField(LedgerAccount, on_delete=models.PROTECT)
+    shop = models.OneToOneField('stockkeeper.StockLocation', on_delete=models.PROTECT,
+                                null=True, blank=True, related_name='cash_account')
     name = models.CharField(max_length=120)
     kind = models.CharField(max_length=12, choices=KINDS)
     masked_reference = models.CharField(max_length=40, blank=True)
@@ -159,11 +161,14 @@ class MoneyAccount(models.Model):
         constraints = [
             models.UniqueConstraint(fields=['business'], condition=Q(is_default=True), name='one_default_money_account'),
             models.UniqueConstraint(fields=['business', 'create_command_id'], condition=Q(create_command_id__isnull=False), name='unique_money_account_command'),
+            models.CheckConstraint(condition=Q(shop__isnull=True) | Q(kind='cash'), name='shop_money_account_is_cash'),
         ]
 
     def save(self, *args, **kwargs):
         if self.ledger_account.business_id != self.business_id or self.ledger_account.type != 'asset':
             raise ValidationError('Money account must link to a business asset account.')
+        if self.shop_id and (self.shop.business_id != self.business_id or self.kind != 'cash'):
+            raise ValidationError('Shop cash must link to a shop in the same business.')
         super().save(*args, **kwargs)
 
 

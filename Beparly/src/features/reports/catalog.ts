@@ -5,6 +5,7 @@ export type ReportItem = { name: string; title: string; subtitle: string; icon: 
 
 export const reportItems: ReportItem[] = [
   { name: 'sales-summary', title: 'Sales Summary', subtitle: 'Posted sales and returns', icon: 'sale', group: 'Business' },
+  { name: 'sales', title: 'Posted Sales Register', subtitle: 'Invoice dates, customers, and amounts', icon: 'reports', group: 'Business' },
   { name: 'daily-sales', title: 'Daily Sales', subtitle: 'Sales by posting day', icon: 'day', group: 'Business' },
   { name: 'money-received', title: 'Money Received', subtitle: 'Collections and receipts', icon: 'receive', group: 'Business' },
   { name: 'expenses', title: 'Expenses', subtitle: 'Operating costs', icon: 'expense', group: 'Business' },

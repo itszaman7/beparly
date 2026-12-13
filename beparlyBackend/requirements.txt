@@ -4,6 +4,7 @@ djangorestframework>=3.18,<4
 Pillow>=11,<13
 reportlab>=4.5,<5
 pypdf>=6,<7
+openpyxl>=3.1,<4
 uharfbuzz>=0.51,<1
 cryptography>=44,<48
 gunicorn>=23,<24

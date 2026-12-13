@@ -9,6 +9,7 @@ from django.utils import timezone
 from accounting.models import Contact, JournalEntry, JournalLine, MoneyAccount, MoneyTransaction
 from accounting.services import AccountingError, amount, contact_position, cr, dr, ledger, post, reverse, setup_business, ensure_party_accounts
 from accounts.models import Business
+from accounts.team_policy import assigned_shop_for, require_assigned_shop
 from audit.services import record
 from products.models import Product, ProductUnit, StockBatch
 from stockkeeper.models import CostLayer, StockBalance, StockMovement
@@ -174,10 +175,14 @@ def save_draft(business, actor, command_id, data, purchase=None):
         purchase = Purchase.objects.select_for_update().get(pk=purchase.pk)
         if purchase.status != 'draft':
             raise PurchaseError('Only draft purchases can be edited.')
+    assigned_shop_id = assigned_shop_for(business.pk, actor)
+    if purchase:
+        require_assigned_shop(assigned_shop_id, purchase.location_id)
     supplier = Contact.objects.filter(business=business, pk=data.get('supplier_id'), is_supplier=True, is_active=True).first()
     if not supplier:
         raise PurchaseError('Choose an active supplier in this business.')
     location = validate_location(business.pk, data.get('location_id'))
+    require_assigned_shop(assigned_shop_id, location.pk)
     prepared, total = prepare_lines(business, data.get('lines'))
     notes = data.get('notes', '')
     if not isinstance(notes, str) or len(notes) > 2000:
@@ -213,6 +218,7 @@ def complete_purchase(purchase, actor, command_id, paid=0, account=None, due_dat
     if not supplier:
         raise PurchaseError('Supplier is unavailable.')
     location = validate_location(business.pk, purchase.location_id)
+    require_assigned_shop(assigned_shop_for(business.pk, actor), location.pk)
     lines = list(purchase.lines.select_related('product', 'variant', 'unit', 'batch'))
     if not lines:
         raise PurchaseError('Add products before completing the purchase.')

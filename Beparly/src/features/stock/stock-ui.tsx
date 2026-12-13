@@ -1,3 +1,4 @@
+import { randomUUID } from 'expo-crypto';
 import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
@@ -257,7 +258,9 @@ export function LocationDetailsScreen() {
           {!location.is_default && !confirmDeactivate && <DetailAction label={location.is_active ? 'Deactivate' : 'Reactivate'} icon={location.is_active ? 'deactivate' : 'activate'} tone={location.is_active ? 'danger' : 'outline'} disabled={busy} onPress={() => location.is_active ? setConfirmDeactivate(true) : void change('active')} />}
         </View>
         {!location.is_default && confirmDeactivate && <View style={styles.card}>
-          <Text style={styles.muted}>Deactivate {location.name}? Its location record will remain available.</Text>
+          <Text style={styles.muted}>{location.type === 'shop'
+            ? `Deactivate ${location.name}? Clear its cash balance first. The cash account will close and its history will remain available.`
+            : `Deactivate ${location.name}? Its location record will remain available.`}</Text>
           <View style={styles.detailActionGrid}>
             <DetailAction label={busy ? 'Updating…' : 'Confirm'} icon="deactivate" tone="danger" disabled={busy} onPress={() => void change('active')} />
             <DetailAction label="Cancel" icon="close" onPress={() => setConfirmDeactivate(false)} />
@@ -302,6 +305,10 @@ export function LocationFormScreen({ editing = false }: { editing?: boolean }) {
   const [name, setName] = useState('');
   const [type, setType] = useState<LocationInput['type']>('shop');
   const [address, setAddress] = useState('');
+  const [openingCash, setOpeningCash] = useState('');
+  const [commandId] = useState(randomUUID);
+  const canSetOpeningCash = session?.account?.role === 'owner'
+    || !!session?.account?.permissions?.includes('money.manage_accounts');
   const [canManage, setCanManage] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -320,13 +327,17 @@ export function LocationFormScreen({ editing = false }: { editing?: boolean }) {
     return () => { active = false; };
   }, [token, businessId, editing, locationId]));
   async function save() {
-    if (!token || !businessId || !canManage) return;
+    if (!token || !businessId || !canManage || busy) return;
     if (!name.trim()) { setError('Enter a location name.'); return; }
     if (type === 'shop' && !address.trim()) { setError('Add the shop billing address. Sales cannot be completed without it.'); return; }
     setBusy(true); setError('');
     try {
       const data = { name: name.trim(), type, address: address.trim() };
-      const result = editing ? await api.updateLocation(token, businessId, locationId, data) : await api.createLocation(token, businessId, data);
+      const result = editing ? await api.updateLocation(token, businessId, locationId, data)
+        : await api.createLocation(token, businessId, {
+          ...data,
+          ...(type === 'shop' && canSetOpeningCash ? { opening_cash: openingCash.trim() || '0' } : {}),
+        }, type === 'shop' ? commandId : undefined);
       router.replace(`/stock/${result.location.id}` as Href);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save location.'); }
     finally { setBusy(false); }
@@ -339,6 +350,12 @@ export function LocationFormScreen({ editing = false }: { editing?: boolean }) {
       <View style={styles.typeRow}>{(['shop', 'warehouse'] as const).map((option) => <Pressable key={option} accessibilityRole="button" accessibilityState={{ selected: type === option }} onPress={() => setType(option)} style={[styles.typeButton, type === option && styles.typeSelected]}><Text style={styles.typeText}>{option === 'shop' ? 'Shop' : 'Warehouse'}</Text></Pressable>)}</View>
       <Text style={styles.label}>Address {type === 'shop' ? '*' : '(optional)'}</Text>
       <TextInput style={styles.input} value={address} onChangeText={setAddress} placeholder="Area, city" placeholderTextColor={palette.muted} maxLength={255} />
+      {!editing && type === 'shop' && canSetOpeningCash && <>
+        <Text style={styles.label}>Opening cash (৳, optional)</Text>
+        <TextInput style={styles.input} value={openingCash} onChangeText={setOpeningCash} inputMode="decimal"
+          placeholder="0.00" accessibilityLabel="Opening cash" editable={!busy} />
+        <Text style={styles.muted}>Enter the cash already in this shop. Use a transfer if the money is already recorded in another account.</Text>
+      </>}
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
       <Action label={busy ? 'Saving…' : 'Save location'} disabled={busy} onPress={() => void save()} />
     </>}

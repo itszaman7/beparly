@@ -18,6 +18,7 @@ urlpatterns = [
     path('businesses/<int:business_id>/employees/<int:user_id>/permissions/', views.employee_permissions),
     path('businesses/<int:business_id>/employees/<int:user_id>/status/', views.employee_status),
     path('businesses/<int:business_id>/employees/<int:user_id>/role/', team_roles.assign_role),
+    path('businesses/<int:business_id>/employees/<int:user_id>/shop/', views.employee_shop),
     path('businesses/<int:business_id>/team/roles/', team_roles.roles),
     path('businesses/<int:business_id>/team/roles/<int:role_id>/', team_roles.roles),
     path('businesses/<int:business_id>/team/invitations/', team_verification.request_verification),

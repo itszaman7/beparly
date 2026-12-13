@@ -2,12 +2,12 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.db.models import Q, Sum
-from django.http import JsonResponse
 
 from .models import JournalLine
 from .views import owner, parse_date
 from .services import AccountingError
 from .formatting import decimal_text
+from .report_documents import report_response
 from accounts.views import error
 from stockkeeper.services import business_today
 
@@ -24,7 +24,7 @@ def serialized(amounts):
     return {field: decimal_text(amounts[field]) for field in FIELDS}
 
 
-def financial_summary(request, business_id):
+def financial_summary(request, business_id, export_format=None, *, raw=False):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
     member, problem = owner(request, business_id, 'reports.financial')
@@ -98,7 +98,7 @@ def financial_summary(request, business_id):
         for field in FIELDS:
             totals[field] += amounts[field]
         rows.append({'period': day.isoformat(), 'has_activity': day in periods_with_activity, **serialized(amounts)})
-    return JsonResponse({
+    return report_response(request, member.business, 'financial-summary', {
         'start_date': start.isoformat(), 'end_date': end.isoformat(), 'group_by': group_by,
         'rows': rows, 'totals': serialized(totals), 'profit_metrics': {'net_sales': decimal_text(sales_income),
             'other_income': decimal_text(totals['income'] - sales_income),
@@ -106,4 +106,4 @@ def financial_summary(request, business_id):
         'breakdown': {key: [dict(id=item['id'], name=item['name'], type=item['type'],
                                 amount=decimal_text(item['amount'])) for item in sorted(group.values(), key=lambda row: (row['name'], row['id']))]
                       for key, group in breakdown.items()},
-    })
+    }, export_format, raw=raw)

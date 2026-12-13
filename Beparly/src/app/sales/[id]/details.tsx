@@ -26,7 +26,32 @@ export default function SaleDetails() {
     || (grants.includes('sales.collect') && (grants.includes('sales.view_own') || grants.includes('sales.view_all')));
   const [sale, setSale] = useState<SaleRecord | null>(null); const [accounts, setAccounts] = useState<MoneyAccount[]>([]); const [accountId, setAccountId] = useState(''); const [amount, setAmount] = useState(''); const [paymentOpen, setPaymentOpen] = useState(false); const [paymentError, setPaymentError] = useState(''); const [error, setError] = useState(''); const [saving, setSaving] = useState(false); const paymentCommand = useRef<string | null>(null);
   const [cancelOpen, setCancelOpen] = useState(false); const [cancelReason, setCancelReason] = useState(''); const [cancelError, setCancelError] = useState(''); const cancelCommand = useRef<string | null>(null);
-  const load = useCallback(async () => { if (!session || !businessId || !id) return; try { const [result, options] = await Promise.all([api.sale(session.token, businessId, id), canCollect ? api.salesOptions(session.token, businessId, false, 'collection') : null]); const activeAccounts = (options?.accounts ?? []).filter((account) => account.is_active); setSale(result.sale); setAccounts(activeAccounts); setAccountId(activeAccounts.find((account) => account.is_default)?.id ?? activeAccounts[0]?.id ?? ''); if (action === 'cancel' && result.sale.status === 'draft' && canCancel) setCancelOpen(true); setError(''); } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not load sale.'); } }, [session, businessId, id, action, canCollect, canCancel]);
+  const openedCollection = useRef<string | null>(null);
+  const load = useCallback(async () => {
+    if (!session || !businessId || !id) return;
+    try {
+      const [result, options] = await Promise.all([
+        api.sale(session.token, businessId, id),
+        canCollect ? api.salesOptions(session.token, businessId, false, 'collection') : null,
+      ]);
+      const activeAccounts = (options?.accounts ?? []).filter(account => account.is_active);
+      setSale(result.sale);
+      setAccounts(activeAccounts);
+      setAccountId(activeAccounts.find(account => account.is_default)?.id ?? activeAccounts[0]?.id ?? '');
+      if (action === 'cancel' && result.sale.status === 'draft' && canCancel) setCancelOpen(true);
+      const saleKey = `${businessId}:${id}`;
+      if (action === 'collect' && canCollect && result.sale.status === 'completed' && Number(result.sale.due) > 0
+          && openedCollection.current !== saleKey) {
+        openedCollection.current = saleKey;
+        setAmount('');
+        setPaymentError('');
+        setPaymentOpen(true);
+      }
+      setError('');
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : 'Could not load sale.');
+    }
+  }, [session, businessId, id, action, canCollect, canCancel]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
   async function cancelDraft() { if (!session || !businessId || !sale || !cancelReason.trim()) return; setSaving(true); setCancelError(''); try { await api.cancelSale(session.token, businessId, sale.id, cancelReason.trim(), cancelCommand.current ?? (cancelCommand.current = command())); cancelCommand.current = null; setCancelOpen(false); await load(); } catch (problem) { setCancelError(problem instanceof Error ? problem.message : 'Could not cancel draft.'); } finally { setSaving(false); } }
   async function collect() { if (!session || !businessId || !sale || !canCollect) return; const entered = amount.trim(); if (!/^\d+(\.\d{1,2})?$/.test(entered) || Number(entered) <= 0) { setPaymentError('Enter an amount greater than zero, with up to 2 decimal places.'); return; } if (Number(entered) > Number(sale.due)) { setPaymentError(`You can collect up to ${money(sale.due)} for this sale.`); return; } if (!accountId || !accounts.some((account) => account.id === accountId)) { setPaymentError('Select an active payment account.'); return; } setPaymentError(''); setSaving(true); try { const result = await api.collectSalePayment(session.token, businessId, sale.id, { amount: entered, account_id: accountId }, paymentCommand.current ?? (paymentCommand.current = command())); paymentCommand.current = null; setSale(result.sale); setAmount(''); setPaymentOpen(false); void api.salesOptions(session.token, businessId, false, 'collection').then((options) => setAccounts(options.accounts.filter((account) => account.is_active))).catch(() => {}); } catch (problem) { setPaymentError(problem instanceof Error ? problem.message : 'Could not record payment.'); } finally { setSaving(false); } }

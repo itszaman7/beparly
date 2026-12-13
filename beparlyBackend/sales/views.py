@@ -23,7 +23,7 @@ from accounting.services import AccountingError, command_uuid
 
 
 from accounts.team_policy import (
-    MONEY_BALANCES, SALES_CANCEL, SALES_COLLECT, SALES_CREDIT, SALES_DISPOSITION, SALES_POST,
+    AssignedShopDenied, MONEY_BALANCES, SALES_CANCEL, SALES_COLLECT, SALES_CREDIT, SALES_DISPOSITION, SALES_POST,
     SALES_PRINT, SALES_RECEIVE, SALES_REFUND, SALES_SHARE, SALES_VIEW_ALL, SALES_VIEW_OWN, allows, uses_legacy_access,
 )
 
@@ -140,6 +140,8 @@ def sales(request, business_id):
         command_id = command_uuid(request.headers.get('X-Command-ID'))
         sale = create_sale(member.business, session.user, command_id, body(request))
         return JsonResponse({'sale': history_record(sale, member)}, status=201)
+    except AssignedShopDenied as exc:
+        return error('assigned_shop', str(exc), 403)
     except PermissionDenied as exc:
         return error('forbidden', str(exc), 403)
     except (ValueError, StockError, AccountingError) as exc:

@@ -1,17 +1,21 @@
 """Owner-only, business-scoped report queries. Posted journals are the financial source."""
 from datetime import datetime, time, timedelta
 from decimal import Decimal
+import json
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from django.db.models import Q, Subquery, Sum
+from django.db.models import OuterRef, Q, Subquery, Sum
 from django.http import JsonResponse
 from django.utils import timezone
 
 from accounts.views import error
+from purchases.models import Purchase
 from stockkeeper.models import CostLayer, StockBalance, StockLocation, StockMovement
 from stockkeeper.services import business_today
 from .models import JournalEntry, JournalLine, LedgerAccount
 from .reports import financial_summary
+from .report_documents import ReportPage, report_response
 from .sale_reports import add_sale_previews_to_entries, add_sale_previews_to_movements
 from .services import AccountingError
 from .formatting import decimal_text
@@ -52,11 +56,31 @@ def page(request):
         raise AccountingError('Choose a valid page.') from None
 
 
-def paged(query, request, serializer, size=50):
-    number = page(request)
-    rows = list(query[(number - 1) * size:number * size + 1])
-    return {'rows': [serializer(row) for row in rows[:size]],
-            'next_page': number + 1 if len(rows) > size else None, 'page': number}
+def paged(query, window, serializer):
+    rows = list(window.select(query))
+    return window.result([serializer(row) for row in window.visible(rows)], rows)
+
+
+def entry_references(detail, entries, business):
+    # Keep source lookups bounded on full exports as well as interactive pages.
+    for start in range(0, len(entries), 250):
+        batch = entries[start:start + 250]
+        rows = detail[start:start + 250]
+        add_sale_previews_to_entries(rows, batch, business)
+        purchase_ids = [(entry.reverses or entry).source_id for entry in batch
+                        if (entry.reverses or entry).source_type == 'purchase']
+        ids = []
+        for value in purchase_ids:
+            try:
+                ids.append(UUID(value))
+            except ValueError:
+                continue
+        purchases = {str(pk): number for pk, number in
+                     Purchase.objects.filter(business=business, pk__in=ids).values_list('pk', 'number')}
+        for row, entry in zip(rows, batch):
+            original = entry.reverses or entry
+            if original.source_type == 'purchase' and original.source_id in purchases:
+                row['document_number'] = purchases[original.source_id]
 
 
 def local_window(business, start, end):
@@ -75,8 +99,8 @@ def account_sums(business, cutoff):
              'credit': row['credit'] or ZERO} for row in lines]
 
 
-def statement(request, business, name, cutoff, start):
-    rows = account_sums(business, cutoff)
+def statement(request, business, name, cutoff, start, window):
+    rows = account_sums(business, cutoff) if name != 'profit-loss' else []
     debit = sum((r['debit'] for r in rows), ZERO)
     credit = sum((r['credit'] for r in rows), ZERO)
     if name == 'trial-balance':
@@ -85,9 +109,8 @@ def statement(request, business, name, cutoff, start):
             net = row['debit'] - row['credit']
             result.append({'id': row['id'], 'name': row['name'], 'type': row['type'],
                            'debit': decimal_text(max(net, ZERO)), 'credit': decimal_text(max(-net, ZERO))})
-        offset = (page(request) - 1) * 50
-        return {'as_of': cutoff.isoformat(), 'rows': result[offset:offset + 50],
-                'page': page(request), 'next_page': page(request) + 1 if len(result) > offset + 50 else None,
+        selected = window.select(result)
+        return {'as_of': cutoff.isoformat(), **window.result(window.visible(selected), selected),
                 'total_debit': decimal_text(sum((Decimal(r['debit']) for r in result), ZERO)),
                 'total_credit': decimal_text(sum((Decimal(r['credit']) for r in result), ZERO)),
                 'reconciled': debit == credit}
@@ -107,26 +130,25 @@ def statement(request, business, name, cutoff, start):
         liabilities = sum((Decimal(r['amount']) for r in groups['liability']), ZERO)
         equity = sum((Decimal(r['amount']) for r in groups['equity']), ZERO)
         ordered = [dict(item, type=kind) for kind, items in groups.items() for item in items]
-        offset = (page(request) - 1) * 50
-        return {'as_of': cutoff.isoformat(), 'rows': ordered[offset:offset + 50],
-                'page': page(request), 'next_page': page(request) + 1 if len(ordered) > offset + 50 else None,
+        selected = window.select(ordered)
+        return {'as_of': cutoff.isoformat(), **window.result(window.visible(selected), selected),
                 'current_earnings': decimal_text(earnings), 'assets': decimal_text(assets),
                 'liabilities': decimal_text(liabilities), 'equity': decimal_text(equity),
                 'reconciled': debit == credit and assets == liabilities + equity + earnings}
     if name == 'profit-loss':
-        response = financial_summary(request, business.pk)
+        response = financial_summary(request, business.pk, raw=True)
         # The same date range and journal calculation are the statement's source.
-        import json
         data = json.loads(response.content)
         data['reconciled'] = (Decimal(data['totals']['income']) -
                               Decimal(data['totals']['product_cost']) -
                               Decimal(data['totals']['other_expenses']) ==
                               Decimal(data['totals']['profit_loss']))
-        details = data['breakdown']['income'] + data['breakdown']['expenses']
-        offset = (page(request) - 1) * 50
-        data['rows'] = details[offset:offset + 50]
-        data['page'] = page(request)
-        data['next_page'] = page(request) + 1 if len(details) > offset + 50 else None
+        expenses = data['breakdown']['expenses']
+        if window.size is None or request.GET.get('view') == 'document':
+            expenses = sorted(expenses, key=lambda row: row['type'] != 'product_cost')
+        details = data['breakdown']['income'] + expenses
+        selected = window.select(details)
+        data.update(window.result(window.visible(selected), selected))
         return data
     account_code = request.GET.get('account_code', '')
     account = LedgerAccount.objects.filter(business=business, code=account_code).first()
@@ -139,32 +161,32 @@ def statement(request, business, name, cutoff, start):
     period = lines.filter(entry__event_date__gte=start) if start else lines
     sums = period.aggregate(debit=Sum('debit'), credit=Sum('credit'))
     period_debit, period_credit = sums['debit'] or ZERO, sums['credit'] or ZERO
-    number = page(request)
-    offset = (number - 1) * 50
-    ordered = period.select_related('entry').order_by('entry__event_date', 'entry__created_at', 'entry_id', 'pk')
+    offset = window.offset
+    ordered = period.select_related('entry', 'entry__reverses').order_by('entry__event_date', 'entry__created_at', 'entry_id', 'pk')
     prior = period.filter(pk__in=Subquery(ordered.values('pk')[:offset])).aggregate(debit=Sum('debit'), credit=Sum('credit')) if offset else {'debit': ZERO, 'credit': ZERO}
     running = opening_raw + (((prior['credit'] or ZERO) - (prior['debit'] or ZERO)) if normal_credit else
                              ((prior['debit'] or ZERO) - (prior['credit'] or ZERO)))
-    selected = list(ordered[offset:offset + 51])
+    selected = list(window.select(ordered))
+    visible = window.visible(selected)
     detail = []
-    for line in selected[:50]:
+    for line in visible:
         running += (line.credit - line.debit) if normal_credit else (line.debit - line.credit)
         entry = line.entry
         detail.append({'id': line.pk, 'journal_id': str(entry.pk), 'event_date': entry.event_date.isoformat(),
                        'source_type': entry.source_type, 'source_id': entry.source_id,
                        'description': entry.description, 'debit': decimal_text(line.debit), 'credit': decimal_text(line.credit),
                        'running_balance': decimal_text(running)})
-    add_sale_previews_to_entries(detail, [line.entry for line in selected[:50]], business)
+    entry_references(detail, [line.entry for line in visible], business)
     closing = opening_raw + ((period_credit - period_debit) if normal_credit else (period_debit - period_credit))
     return {'as_of': cutoff.isoformat(), 'start_date': start.isoformat() if start else None,
             'account': {'id': account.code, 'name': account.name, 'type': account.type},
             'opening_balance': decimal_text(opening_raw), 'total_debit': decimal_text(period_debit),
             'total_credit': decimal_text(period_credit), 'closing_balance': decimal_text(closing),
-            'rows': detail, 'page': number, 'next_page': number + 1 if len(selected) > 50 else None,
+            **window.result(detail, selected),
             'reconciled': debit == credit}
 
 
-def activity(request, business, name, start, end):
+def activity(request, business, name, start, end, window):
     base = JournalLine.objects.filter(entry__business=business, entry__event_date__range=(start, end))
     if name in ('sales-summary', 'daily-sales'):
         lines = base.filter(account__type='income').filter(
@@ -195,30 +217,32 @@ def activity(request, business, name, start, end):
     if name == 'daily-sales':
         day_rows = (lines.values('entry__event_date').annotate(debit=Sum('debit'), credit=Sum('credit'))
                     .order_by('-entry__event_date'))
-        result = paged(day_rows, request, lambda row: {'date': row['entry__event_date'].isoformat(),
+        result = paged(day_rows, window, lambda row: {'date': row['entry__event_date'].isoformat(),
             'amount': decimal_text((row['credit'] - row['debit']) if sign == -1 else (row['debit'] - row['credit']))})
     else:
         entries = (JournalEntry.objects.filter(pk__in=lines.values('entry_id'))
                    .select_related('reverses').order_by('-event_date', '-created_at', '-pk'))
-        number = page(request)
-        selected = list(entries[(number - 1) * 50:number * 50 + 1])
+        amounts = (lines.filter(entry_id=OuterRef('pk')).order_by().values('entry_id')
+                   .annotate(debit_total=Sum('debit'), credit_total=Sum('credit')))
+        entries = entries.annotate(report_debit=Subquery(amounts.values('debit_total')),
+                                   report_credit=Subquery(amounts.values('credit_total')))
+        selected = list(window.select(entries))
+        visible = window.visible(selected)
         detail = [ {'id': str(entry.pk), 'source_type': entry.source_type,
             'source_id': entry.source_id, 'date': entry.event_date.isoformat(), 'description': entry.description,
-            'amount': decimal_text(sum(((line.credit - line.debit) if sign == -1 else (line.debit - line.credit)
-                for line in entry.lines.filter(pk__in=lines.values('pk'))), ZERO))} for entry in selected[:50]]
-        add_sale_previews_to_entries(detail, selected[:50], business)
-        result = {'rows': detail, 'page': number, 'next_page': number + 1 if len(selected) > 50 else None}
+            'amount': decimal_text((entry.report_debit - entry.report_credit) * sign)} for entry in visible]
+        entry_references(detail, visible, business)
+        result = window.result(detail, selected)
     response = {'start_date': start.isoformat(), 'end_date': end.isoformat(), 'total': decimal_text(amount), **result}
     if name == 'sales-summary':
-        import json
-        summary = json.loads(financial_summary(request, business.pk).content)
+        summary = json.loads(financial_summary(request, business.pk, raw=True).content)
         response['profit_metrics'] = summary['profit_metrics']
         response['totals'] = summary['totals']
         response['reconciled'] = Decimal(summary['profit_metrics']['net_sales']) == amount
     return response
 
 
-def inventory(request, business, name, start, end, cutoff, location):
+def inventory(business, name, start, end, cutoff, location, window):
     movements = StockMovement.objects.filter(business=business)
     balances = StockBalance.objects.filter(business=business)
     layers = CostLayer.objects.filter(business=business)
@@ -241,13 +265,13 @@ def inventory(request, business, name, start, end, cutoff, location):
                     'expired_awaiting_disposal_cost': decimal_text(sum((layer.remaining_quantity * layer.unit_cost for layer in expired_layers), ZERO)),
                     'recognized_write_off_quantity': decimal_text(-total(recognized, 'quantity_change')),
                     'recognized_write_off_cost': decimal_text(-total(recognized, 'inventory_cost')),
-                    **paged(balances.select_related('product', 'variant', 'batch', 'location').order_by('batch__expires_on', 'pk'), request,
+                    **paged(balances.select_related('product', 'variant', 'batch', 'location').order_by('batch__expires_on', 'pk'), window,
                         lambda row: {'id': row.pk, 'product_id': row.product_id, 'variant_id': row.variant_id,
                             'name': row.product.name, 'variant': row.variant.label, 'location': row.location.name,
                             'expires_on': row.batch.expires_on.isoformat(), 'quantity': decimal_text(row.quantity),
                             'status': 'expired' if row.batch.expires_on < cutoff else 'awaiting_expiry'})}
-        quantities = balances.values('product_id', 'variant_id', 'product__name', 'variant__label').annotate(quantity=Sum('quantity')).order_by('product__name', 'variant__label')
-        result = paged(quantities, request, lambda row: {'product_id': row['product_id'], 'variant_id': row['variant_id'],
+        quantities = balances.values('product_id', 'variant_id', 'product__name', 'variant__label').annotate(quantity=Sum('quantity')).order_by('product__name', 'variant__label', 'product_id', 'variant_id')
+        result = paged(quantities, window, lambda row: {'product_id': row['product_id'], 'variant_id': row['variant_id'],
             'name': row['product__name'], 'variant': row['variant__label'], 'quantity': decimal_text(row['quantity'])})
         result.update({'as_of': cutoff.isoformat(), 'total_quantity': decimal_text(total(balances, 'quantity'))})
         if name == 'stock-valuation':
@@ -273,28 +297,28 @@ def inventory(request, business, name, start, end, cutoff, location):
         movements = movements.filter(type__in=('waste', 'adjustment'))
     if name == 'best-sellers':
         grouped = (movements.values('product_id', 'variant_id', 'product__name', 'variant__label')
-                   .annotate(quantity=Sum('quantity_change'), cost=Sum('inventory_cost')).order_by('quantity', 'product__name'))
-        result = paged(grouped, request, lambda row: {'product_id': row['product_id'], 'variant_id': row['variant_id'],
+                   .annotate(quantity=Sum('quantity_change'), cost=Sum('inventory_cost')).order_by('quantity', 'product__name', 'product_id', 'variant_id'))
+        result = paged(grouped, window, lambda row: {'product_id': row['product_id'], 'variant_id': row['variant_id'],
             'name': row['product__name'], 'variant': row['variant__label'],
             'quantity': decimal_text(-row['quantity']), 'cost': decimal_text(-row['cost'])})
     else:
-        number = page(request)
-        selected = list(movements.select_related('product', 'variant', 'location')
-                        .order_by('-created_at', '-pk')[(number - 1) * 50:number * 50 + 1])
+        selected = list(window.select(movements.select_related('product', 'variant', 'location').order_by('-created_at', '-pk')))
+        visible = window.visible(selected)
         detail = [{'id': str(row.pk), 'product_id': row.product_id, 'variant_id': row.variant_id,
                 'name': row.product.name, 'variant': row.variant.label, 'location': row.location.name,
                 'date': timezone.localtime(row.created_at, ZoneInfo(business.timezone)).date().isoformat(),
                 'type': row.type, 'reference_id': str(row.reference_id),
-                'quantity': decimal_text(row.quantity_change), 'cost': decimal_text(row.inventory_cost)} for row in selected[:50]]
-        add_sale_previews_to_movements(detail, selected[:50], business)
-        result = {'rows': detail, 'page': number, 'next_page': number + 1 if len(selected) > 50 else None}
+                'quantity': decimal_text(row.quantity_change), 'cost': decimal_text(row.inventory_cost)} for row in visible]
+        for offset in range(0, len(visible), 250):
+            add_sale_previews_to_movements(detail[offset:offset + 250], visible[offset:offset + 250], business)
+        result = window.result(detail, selected)
     result.update({'start_date': start.isoformat(), 'end_date': end.isoformat(),
                    'total_quantity': decimal_text(total(movements, 'quantity_change')),
                    'total_cost': decimal_text(total(movements, 'inventory_cost'))})
     return result
 
 
-def report(request, business_id, name):
+def report(request, business_id, name, export_format=None):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
     permission = 'reports.financial'
@@ -310,6 +334,7 @@ def report(request, business_id, name):
     if name not in ACTIVITY | INVENTORY | STATEMENTS:
         return error('not_found', 'Report not found.', 404)
     try:
+        window = ReportPage(size=None) if export_format else ReportPage(page(request))
         if name in ('sales-summary', 'profit-loss') and request.GET.get('group_by', 'day') not in ('day', 'month', 'year'):
             raise AccountingError('Choose day, month or year grouping.')
         is_balance = name in ('current-stock', 'stock-valuation', 'expiry', 'balance-sheet', 'trial-balance')
@@ -330,13 +355,28 @@ def report(request, business_id, name):
         if name in ACTIVITY:
             if location:
                 raise AccountingError('Location filtering is unavailable for journal activity totals.')
-            data = activity(request, member.business, name, start, end)
+            data = activity(request, member.business, name, start, end, window)
         elif name in INVENTORY:
-            data = inventory(request, member.business, name, start, end, end, location)
-        elif name == 'profit-loss':
-            data = statement(request, member.business, name, end, start)
+            data = inventory(member.business, name, start, end, end, location, window)
+            if export_format or request.GET.get('view') == 'document':
+                data['document_filters'] = [['Location', location.name if location else 'All locations']]
         else:
-            data = statement(request, member.business, name, end, start)
-        return JsonResponse(data)
+            data = statement(request, member.business, name, end, start, window)
+        return report_response(request, member.business, name, data, export_format)
     except (AccountingError, ValueError) as exc:
         return error('invalid_input', str(exc))
+
+
+def ledger_accounts(request, business_id):
+    if request.method != 'GET':
+        return error('method_not_allowed', 'Use GET.', 405)
+    member, problem = owner(request, business_id, 'reports.financial')
+    if problem:
+        return problem
+    search = request.GET.get('q', '').strip()[:120]
+    accounts = LedgerAccount.objects.filter(business=member.business)
+    if search:
+        accounts = accounts.filter(Q(code__icontains=search) | Q(name__icontains=search))
+    matches = accounts.order_by('name', 'code').values('code', 'name', 'type')[:26]
+    rows = list(matches)
+    return JsonResponse({'accounts': rows[:25], 'more': len(rows) > 25})

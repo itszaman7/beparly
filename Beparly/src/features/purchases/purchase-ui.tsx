@@ -312,6 +312,9 @@ export function PurchasesScreen() {
 export function PurchaseDetailScreen() {
   const { id, action } = useLocalSearchParams<{ id: string; action?: string }>();
   const { session } = useAuth();
+  const account = session?.account;
+  const canPay = account?.role === 'owner' || account?.permissions?.includes('purchases.payment')
+    || (account?.uses_legacy_access !== false && account?.can_manage_purchases);
   const [purchase, setPurchase] = useState<PurchaseRecord | null>(null);
   const [attachments, setAttachments] = useState<RecordAttachment[]>([]);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
@@ -322,6 +325,7 @@ export function PurchaseDetailScreen() {
   const [reason, setReason] = useState('');
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentOpen, setPaymentOpen] = useState(false);
+  const openedPayment = useRef<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -337,10 +341,17 @@ export function PurchaseDetailScreen() {
       api.recordAttachments(session.token, session.account.business.id, 'purchase', id)]);
       setPurchase(record.purchase); setAccounts(money.accounts);
       if (action === 'cancel' && record.purchase.status !== 'cancelled') setCancelOpen(true);
+      const purchaseKey = `${session.account.business.id}:${id}`;
+      if (action === 'pay' && canPay && record.purchase.status === 'completed' && Number(record.purchase.due) > 0
+          && openedPayment.current !== purchaseKey) {
+        openedPayment.current = purchaseKey;
+        setPaymentAmount(record.purchase.due);
+        setPaymentOpen(true);
+      }
       setAttachments(documents.attachments);
       setAccountId(current => current || money.accounts.find(item => item.is_default)?.id || ''); setError('');
     } catch (cause) { setError(message(cause)); }
-  }, [session, id, action]);
+  }, [session, id, action, canPay]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
   async function complete() {
     if (!session?.account || !purchase) return;
@@ -364,7 +375,7 @@ export function PurchaseDetailScreen() {
     finally { setBusy(false); }
   }
   async function paySupplier() {
-    if (!session?.account || !purchase) return;
+    if (!session?.account || !purchase || !canPay) return;
     const amount = Number(paymentAmount);
     const due = Number(purchase.due);
     if (!Number.isFinite(amount) || amount <= 0 || amount > due) { setError(`Enter an amount from ৳0.01 to ৳${due.toFixed(2)}.`); return; }
@@ -406,7 +417,7 @@ export function PurchaseDetailScreen() {
         <View style={detailStyles.duePanel}><Text style={detailStyles.dueCaption}>REMAINING TO PAY</Text><Text style={detailStyles.dueValue}>৳{due.toFixed(2)}</Text></View>
         <View style={detailStyles.progressTrack}><View style={[detailStyles.progress, { width: `${paidPercent}%` }]} /></View>
         <View style={detailStyles.paidLine}><Text style={detailStyles.paidText}>Paid ৳{amountPaid.toFixed(2)}</Text><Text style={detailStyles.paidText}>{paidPercent.toFixed(1)}% paid</Text></View>
-        {due > 0 && <Action label="Pay Supplier" icon="receive" onPress={() => { setPaymentAmount(due.toFixed(2)); setPaymentOpen(true); setError(''); }} />}
+        {canPay && due > 0 ? <Action label="Pay Supplier" icon="receive" onPress={() => { setPaymentAmount(due.toFixed(2)); setPaymentOpen(true); setError(''); }} /> : null}
         <Action label="View Payment History" secondary onPress={() => router.push(`/suppliers/${purchase.supplier_id}` as Href)} />
       </View>}
 

@@ -13,6 +13,51 @@ from .models import AuthSession, Business, BusinessMember, User
 
 
 class MembershipStatusTests(TestCase):
+    def test_employee_shop_assignment_is_scoped_and_audited(self):
+        from audit.models import AuditEvent
+        from stockkeeper.models import StockLocation
+        from .models import TeamRole
+
+        business = Business.objects.create(name='Business')
+        other = Business.objects.create(name='Other business')
+        shop = StockLocation.objects.create(business=business, name='East Shop')
+        warehouse = StockLocation.objects.create(business=business, name='Godown', type='warehouse')
+        foreign = StockLocation.objects.get(business=other, is_default=True)
+        cashier_role = TeamRole.objects.create(business=business, name='Cashier', permissions=['sales.post'])
+        manager_role = TeamRole.objects.create(
+            business=business, name='Manager', permissions=['team.assign', 'sales.post'],
+        )
+        owner = User.objects.create_user('01710000001')
+        BusinessMember.objects.create(user=owner, business=business, role=BusinessMember.OWNER)
+        manager = User.objects.create_user('01710000002')
+        BusinessMember.objects.create(user=manager, business=business, role=BusinessMember.EMPLOYEE, team_role=manager_role)
+        cashier = User.objects.create_user('01710000003')
+        employee = BusinessMember.objects.create(user=cashier, business=business, role=BusinessMember.EMPLOYEE, team_role=cashier_role)
+        base = f'/api/v1/businesses/{business.pk}/'
+        owner_token, manager_token, cashier_token = (AuthSession.issue(user) for user in (owner, manager, cashier))
+
+        def assign(token, shop_id, user=cashier):
+            return self.client.patch(f'{base}employees/{user.pk}/shop/', {'assigned_shop_id': shop_id},
+                                     content_type='application/json', HTTP_AUTHORIZATION=f'Bearer {token}')
+
+        self.assertEqual(assign(cashier_token, shop.pk).status_code, 403)
+        self.assertEqual(assign(manager_token, shop.pk, user=manager).status_code, 403)
+        self.assertEqual(assign(owner_token, foreign.pk).status_code, 400)
+        self.assertEqual(assign(owner_token, warehouse.pk).status_code, 400)
+        self.assertEqual(assign(manager_token, shop.pk).status_code, 200)
+        self.assertEqual(assign(manager_token, shop.pk).status_code, 200)
+        employee.refresh_from_db()
+        self.assertEqual(employee.assigned_shop_id, shop.pk)
+        self.assertEqual(AuditEvent.objects.filter(business=business, action='shop_assignment_changed').count(), 1)
+        locations = self.client.get(f'{base}locations/', HTTP_AUTHORIZATION=f'Bearer {cashier_token}')
+        self.assertEqual(locations.json()['assigned_shop_id'], shop.pk)
+        blocked = self.client.patch(f'{base}locations/{shop.pk}/', {'is_active': False},
+                                    content_type='application/json', HTTP_AUTHORIZATION=f'Bearer {owner_token}')
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(assign(owner_token, None).status_code, 200)
+        employee.refresh_from_db()
+        self.assertIsNone(employee.assigned_shop_id)
+
     @override_settings(TEAM_SMS_SENDER='')
     def test_invitation_works_without_sms(self):
         from .models import TeamRole

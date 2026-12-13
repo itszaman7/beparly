@@ -6,7 +6,7 @@ import { AppText as Text } from '@/components/app-text';
 import { palette, radius, spacing } from '@/constants/design-system';
 import { AccountAction, AccountError, AccountField, AccountPage, AccountRow, accountStyles as ui, teamGrants } from '@/features/auth/account-ui';
 import { useAuth } from '@/features/auth/auth-context';
-import { api, type Employee, type TeamRole } from '@/services/api';
+import { api, type Employee, type StockLocation, type TeamRole } from '@/services/api';
 
 export default function TeamScreen() {
   const { session } = useAuth();
@@ -27,6 +27,7 @@ function Team({ token, account }: { token: string; account: TeamAccount }) {
   const canInvite = isOwner || !!account.permissions?.includes('team.invite');
   const canChangePhone = isOwner || !!account.permissions?.includes('team.change_phone');
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [shops, setShops] = useState<StockLocation[]>([]);
   const [roles, setRoles] = useState<TeamRole[]>([]);
   const [invitations, setInvitations] = useState<{ id: number; phone: string; role: string; status: string }[]>([]);
   const [loading, setLoading] = useState(true);
@@ -49,6 +50,7 @@ function Team({ token, account }: { token: string; account: TeamAccount }) {
     setError('');
     const results = await Promise.allSettled([
       api.employees(token, businessId).then(result => { setEmployees(result.employees); setLoaded(true); }),
+      api.locations(token, businessId).then(result => setShops(result.locations.filter(location => location.type === 'shop' && location.is_active))),
       canAssign || canInvite ? api.teamRoles(token, businessId).then(result => setRoles(result.roles)) : undefined,
       canInvite ? api.teamInvitations(token, businessId).then(result => setInvitations(result.invitations)) : undefined,
     ]);
@@ -57,6 +59,20 @@ function Team({ token, account }: { token: string; account: TeamAccount }) {
     setLoading(false);
   }, [token, businessId, canAssign, canInvite]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
+
+  async function assignShop(employee: Employee, shopId: number | null) {
+    if ((employee.assigned_shop_id ?? null) === shopId) return;
+    setSavingPermissionFor(employee.id);
+    setError('');
+    try {
+      const result = await api.assignEmployeeShop(token, businessId, employee.id, shopId);
+      setEmployees(current => current.map(item => item.id === result.id ? { ...item, assigned_shop_id: result.assigned_shop_id } : item));
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : 'Could not assign the shop.');
+    } finally {
+      setSavingPermissionFor(null);
+    }
+  }
 
   async function setLocationPermission(employee: Employee, enabled: boolean) {
     setSavingPermissionFor(employee.id);
@@ -207,6 +223,14 @@ function Team({ token, account }: { token: string; account: TeamAccount }) {
               detail={[employee.name ? employee.phone : '', role?.name ?? (employee.uses_legacy_access ? 'Existing access' : ''), employee.is_active === false ? 'Suspended' : ''].filter(Boolean).join(' · ')}
               onPress={() => setExpanded(expanded === employee.id ? null : employee.id)} />
             {expanded === employee.id && <View style={styles.employeeDetails}>
+              <Text style={ui.label}>Assigned shop</Text>
+              {canAssign && canManage ? <View style={ui.section}>
+                <AccountAction label="No shop restriction" selected={!employee.assigned_shop_id} disabled={busy}
+                  onPress={() => void assignShop(employee, null)} />
+                {shops.map(shop => <AccountAction key={shop.id} label={shop.name} selected={shop.id === employee.assigned_shop_id}
+                  disabled={busy} onPress={() => void assignShop(employee, shop.id)} />)}
+              </View> : <Text style={ui.muted}>{shops.find(shop => shop.id === employee.assigned_shop_id)?.name
+                ?? (employee.assigned_shop_id ? 'Assigned shop unavailable' : 'No shop restriction')}</Text>}
               {employee.is_active !== undefined && <AccessSwitch label="Business access" detail={employee.is_active ? 'Active' : 'Suspended'}
                 value={employee.is_active} disabled={busy || !canSuspend || !canManage} onChange={value => void setEmployeeStatus(employee, value)} />}
               {canAssign && canManage && (customRoles.length > 0

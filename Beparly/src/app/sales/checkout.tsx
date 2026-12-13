@@ -26,7 +26,9 @@ const salePrice = ({ product, variant, retailPrice, wholesalePrice }: CatalogIte
 
 export default function NewSale() {
   const keyboardVisible = useKeyboardVisible();
-  const { session } = useAuth();
+  const { session, preferredShopId } = useAuth();
+  const [shopAssignment, setShopAssignment] = useState<number | null | undefined>(undefined);
+  const assignedShopId = shopAssignment === undefined ? session?.account?.assigned_shop_id : shopAssignment;
   const grants = session?.account?.permissions ?? [];
   const permissionedCheckout = session?.account?.role === 'employee' && grants.includes('sales.post');
   const canTakePayment = !permissionedCheckout || grants.includes('sales.checkout_payment');
@@ -162,8 +164,8 @@ export default function NewSale() {
       try {
         const uncertain = { ...command, state: 'awaiting_confirmation' as const, lastError: message };
         await updateCommand(uncertain);
-        const knownRejection = problem instanceof ApiError && problem.status >= 400 && problem.status < 500 &&
-          ![401, 403, 408, 429].includes(problem.status);
+        const knownRejection = problem instanceof ApiError && (problem.code === 'assigned_shop'
+          || (problem.status >= 400 && problem.status < 500 && ![401, 403, 408, 429].includes(problem.status)));
         await checkCommand(uncertain, knownRejection, message);
       } catch { setError('Checkout storage failed. Do not create another sale; check recent sales by command ID.'); }
     } finally { submitting.current = false; setSaving(false); }
@@ -183,9 +185,15 @@ export default function NewSale() {
     try {
       const [options, locationResult, categoryResult] = await Promise.all([api.salesOptions(session.token, businessId), api.locations(session.token, businessId), api.categories(session.token, businessId)]);
       setContacts(options.contacts);
-      const activeLocations = locationResult.locations.filter((item) => item.is_active);
+      const shopId = locationResult.assigned_shop_id === undefined
+        ? session.account?.assigned_shop_id : locationResult.assigned_shop_id;
+      setShopAssignment(shopId);
+      const activeLocations = locationResult.locations.filter((item) => item.is_active && (!shopId || item.id === shopId));
       setLocations(activeLocations);
-      const nextLocationId = activeLocations.some((item) => item.id === locationRef.current) ? locationRef.current : activeLocations.find((item) => item.is_default)?.id ?? activeLocations[0]?.id ?? null;
+      const selectedLocation = activeLocations.find(item => item.id === locationRef.current)
+        ?? activeLocations.find(item => item.id === preferredShopId)
+        ?? activeLocations.find(item => item.is_default) ?? activeLocations[0];
+      const nextLocationId = selectedLocation?.id ?? null;
       if (nextLocationId !== locationRef.current) {
         catalogRequest.current += 1;
         setCart({}); setUnitPrices({}); setPinnedItems([]); setScannedItems([]);
@@ -199,7 +207,7 @@ export default function NewSale() {
       setCatalogRefresh((current) => current + 1);
       setError('');
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not load sale options.'); }
-  }, [session, businessId]);
+  }, [session, businessId, preferredShopId]);
   useEffect(() => { const timeout = setTimeout(() => { void refreshChoices(); }, 0); return () => clearTimeout(timeout); }, [refreshChoices]);
 
   useEffect(() => {
@@ -406,7 +414,10 @@ export default function NewSale() {
         <Pressable accessibilityRole="button" onPress={() => void checkCommand(pending)} style={styles.saveButton}><Text style={styles.saveText}>Check server again</Text></Pressable>
         <Pressable accessibilityRole="button" onPress={() => void sendCommand(pending)} style={styles.saveButton}><Text style={styles.saveText}>Retry original sale</Text></Pressable>
       </> : null}
-      {pending?.state === 'rejected' ? <Pressable accessibilityRole="button" onPress={() => { setPending(null); setStep('catalog'); }} style={styles.saveButton}><Text style={styles.saveText}>Correct and retry</Text></Pressable> : null}
+      {pending?.state === 'rejected' ? <Pressable accessibilityRole="button" onPress={() => void refreshChoices().then(() => {
+        setPending(null);
+        setStep('catalog');
+      })} style={styles.saveButton}><Text style={styles.saveText}>Correct and retry</Text></Pressable> : null}
       <Pressable accessibilityRole="button" onPress={() => router.push('/sales' as Href)}><Text style={{ color: palette.primaryDeep, fontWeight: '700' }}>Search recent sales</Text></Pressable>
       {pending?.saleId ? <Pressable accessibilityRole="button" onPress={() => router.replace(`/sales/${pending.saleId}` as Href)}><Text style={{ color: palette.primaryDeep, fontWeight: '700' }}>Open original receipt</Text></Pressable> : null}
       {storageFailure?.scope === commandScope ? <Pressable accessibilityRole="button" onPress={() => { setLoadedScope(null); void loadCheckoutCommand(businessId!, session.user.id).then(command => { setStorageFailure(null); setPending(command); }).catch(problem => setStorageFailure({ scope: commandScope!, message: String(problem) })).finally(() => setLoadedScope(commandScope)); }}><Text style={{ color: palette.primaryDeep, fontWeight: '700' }}>Retry storage check</Text></Pressable> : null}
@@ -430,10 +441,11 @@ export default function NewSale() {
       </View>
 
       {step === 'catalog' ? <>
-        <Pressable onPress={() => setShowLocationPicker((open) => !open)} style={styles.locationDropdown} accessibilityRole="button" accessibilityLabel="Select shop">
+        <Pressable disabled={!!assignedShopId} onPress={() => setShowLocationPicker((open) => !open)} style={styles.locationDropdown} accessibilityRole="button" accessibilityLabel={assignedShopId ? 'Assigned shop' : 'Select shop'}>
           <View style={styles.locationIcon}><AppSymbol name="location" size={17} color={palette.primaryDeep} /></View>
           <View style={styles.locationCopy}><Text style={styles.locationLabel}>SELLING FROM</Text><Text style={styles.locationName}>{selectedLocation?.name ?? 'Select shop'}</Text></View>
-          <AppSymbol name={showLocationPicker ? 'up' : 'down'} size={18} color={palette.primaryDeep} />
+          {assignedShopId ? <Text style={styles.locationOptionMeta}>Assigned shop</Text>
+            : <AppSymbol name={!assignedShopId && showLocationPicker ? 'up' : 'down'} size={18} color={palette.primaryDeep} />}
         </Pressable>
         {showLocationPicker ? <View style={styles.locationMenu}>{locations.map((location) => <Pressable key={location.id} onPress={() => { if (location.id !== locationId) { locationRef.current = location.id; catalogRequest.current += 1; setLocationId(location.id); setCart({}); setUnitPrices({}); setPinnedItems([]); setScannedItems([]); setProducts([]); setSearchProducts([]); setCatalogLoading(true); setError(''); } setShowLocationPicker(false); }} style={styles.locationOption}><View style={styles.locationOptionCopy}><Text style={styles.locationOptionName}>{location.name}</Text><Text style={styles.locationOptionMeta}>{location.type === 'warehouse' ? 'Warehouse' : 'Shop'}{location.is_default ? ' · Default' : ''}</Text></View>{location.id === locationId ? <AppSymbol name="activate" size={18} color={palette.primaryDeep} /> : null}</Pressable>)}</View> : null}
         <View style={styles.searchBox}>

@@ -9,6 +9,7 @@ import { useAuth } from '@/features/auth/auth-context';
 import { canReadReport } from '@/features/reports/access';
 import { reportGroups, reportItems, type ReportGroup } from '@/features/reports/catalog';
 import { businessToday, periodStart } from '@/features/reports/dates';
+import { goBackFromReport } from '@/features/reports/navigation';
 import { releaseWebFocus } from '@/features/reports/web-focus';
 import { formatBdt } from '@/features/products/product-rules';
 import { api, type FinancialSummary } from '@/services/api';
@@ -18,6 +19,7 @@ const colors: Record<ReportGroup, { ink: string; pale: string }> = {
   Inventory: { ink: '#744C12', pale: '#FFF1D6' },
   Accounting: { ink: '#3E519A', pale: '#E7ECFF' },
 };
+
 export default function ReportsHome() {
   const { session } = useAuth();
   const [group, setGroup] = useState<ReportGroup>('Business');
@@ -44,8 +46,9 @@ export default function ReportsHome() {
   const theme = colors[activeGroup ?? 'Business'];
   return <SafeAreaView style={styles.safe}><ScrollView contentContainerStyle={styles.content} refreshControl={canViewFinancial
     ? <RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); setRetry((n) => n + 1); }} /> : undefined}>
-    <Pressable onPress={() => { releaseWebFocus(); router.back(); }} accessibilityRole="button" accessibilityLabel="Back to dashboard" style={styles.back}><AppSymbol name="back" size={20} color="#15211F" /></Pressable>
+    <Pressable onPress={() => goBackFromReport('/')} accessibilityRole="button" accessibilityLabel="Back to dashboard" style={styles.back}><AppSymbol name="back" size={20} color="#15211F" /></Pressable>
     <Text style={styles.eyebrow}>YOUR BUSINESS</Text><Text style={styles.title}>Reports</Text>
+    <Text style={styles.cardText}>Open a report to preview it and download a formatted PDF or Excel workbook.</Text>
     {canViewFinancial && <View style={styles.hero}>
       <View style={styles.heroTop}><AppSymbol name="reports" size={22} color="#006D64" /><Text style={styles.heroLabel}>NET PROFIT THIS MONTH</Text></View>
       {!summary && !error ? <ActivityIndicator color="#006D64" /> : error ? <Text style={styles.error}>{error}</Text> : <Text style={styles.heroValue}>{formatBdt(summary?.totals.profit_loss ?? '0')}</Text>}

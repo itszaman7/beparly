@@ -58,7 +58,7 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "test:products": "node --test src/features/products/product-rules.test.js src/features/products/stock-rules.test.js",
-    "test:checkout": "node --test src/features/sales/checkout-command.test.mjs src/features/sales/checkout-command-store.web.test.mjs",
+    "test:checkout": "node --test src/features/sales/checkout-command.test.mjs src/features/sales/checkout-command-store.web.test.mjs src/features/documents/counter-receipt.test.mjs",
     "test:sales-list": "node --test src/features/sales/sales-list-rules.test.mjs"
   },
   "private": true

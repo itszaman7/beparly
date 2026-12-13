@@ -36,6 +36,11 @@ export const sessionStorage = {
     return value && Number.isSafeInteger(id) && id > 0 ? id : null;
   },
   saveBusinessId: (id: number) => write(businessKey, String(id)),
+  shopPreference: async (scope: string) => {
+    const id = Number(await read(`beparly.shop.${scope}`));
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
+  },
+  saveShopPreference: (scope: string, id: number) => write(`beparly.shop.${scope}`, String(id)),
   saveAuthorization: async (result: AuthResult) => {
     if (Platform.OS !== 'web') await write(authorizationKey, JSON.stringify({ result, receivedAt: Date.now() }));
   },

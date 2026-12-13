@@ -95,13 +95,15 @@ export default function DuesScreen() {
       <View style={styles.search}><AppSymbol name="products" size={17} color={palette.muted} /><TextInput value={query} onChangeText={setQuery} placeholder={direction === 'collect' ? 'Search customer or invoice' : 'Search supplier or purchase'} placeholderTextColor={palette.muted} style={styles.searchInput} /></View>
 
       {loading ? <ActivityIndicator color={palette.primaryDeep} style={styles.loading} /> : error ? <Text style={styles.error}>{error}</Text> : direction === 'collect' ? (
-        filteredSales.length ? filteredSales.map((item) => <Pressable key={item.id} onPress={() => router.push(`/sales/${item.id}` as Href)} style={styles.row}>
+        filteredSales.length ? filteredSales.map((item) => <Pressable key={item.id} accessibilityRole="button"
+          onPress={() => router.push({ pathname: '/sales/[id]/details', params: { id: item.id, action: 'collect' } })} style={styles.row}>
           <View style={[styles.rowIcon, styles.receiveIcon]}><AppSymbol name="sale" size={18} color={palette.primaryDeep} /></View>
           <View style={styles.rowCopy}><Text style={styles.party} numberOfLines={1}>{item.customer_name || 'Walk-in customer'}</Text><Text style={styles.document}>{displayDocumentNumber(item.invoice_number)} · {item.created_at.slice(0, 10)}</Text><Text style={styles.amountMeta}>Total ৳{Number(item.total).toFixed(2)} · Paid ৳{Number(item.paid).toFixed(2)}</Text></View>
           <View style={styles.dueBlock}><Text style={styles.dueLabel}>Due</Text><Text style={styles.dueAmount}>৳{Number(item.due).toFixed(2)}</Text></View>
         </Pressable>) : <Empty title="No customer dues" detail="Sales with unpaid or partially paid balances will appear here." />
       ) : (
-        filteredPurchases.length ? filteredPurchases.map((item) => <Pressable key={item.id} onPress={() => router.push(`/purchases/${item.id}` as Href)} style={styles.row}>
+        filteredPurchases.length ? filteredPurchases.map((item) => <Pressable key={item.id} accessibilityRole="button"
+          onPress={() => router.push({ pathname: '/purchases/[id]', params: { id: item.id, action: 'pay' } })} style={styles.row}>
           <View style={[styles.rowIcon, styles.payIcon]}><AppSymbol name="purchase" size={18} color={palette.orange} /></View>
           <View style={styles.rowCopy}><Text style={styles.party} numberOfLines={1}>{item.supplier_name || 'Supplier'}</Text><Text style={styles.document}>{displayDocumentNumber(item.number)} · {item.created_at.slice(0, 10)}</Text><Text style={styles.amountMeta}>Total ৳{Number(item.total).toFixed(2)} · Paid ৳{Number(item.paid).toFixed(2)}</Text></View>
           <View style={styles.dueBlock}><Text style={styles.dueLabel}>Due</Text><Text style={[styles.dueAmount, styles.payAmount]}>৳{Number(item.due).toFixed(2)}</Text></View>

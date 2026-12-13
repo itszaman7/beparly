@@ -6,7 +6,8 @@ from uuid import uuid4
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from accounts.models import BusinessMember
-from accounts.team_policy import SALES_CHECKOUT_PAYMENT, SALES_DISCOUNT, SALES_POST, SALES_PRICE_OVERRIDE, allows
+from accounts.team_policy import (SALES_CHECKOUT_PAYMENT, SALES_DISCOUNT, SALES_POST,
+                                  SALES_PRICE_OVERRIDE, allows, require_assigned_shop)
 from django.utils.dateparse import parse_date
 
 from accounting.models import Contact, IncomeCategory, JournalEntry, LedgerAccount, MoneyAccount, MoneyTransaction
@@ -54,6 +55,8 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
         if tier not in ('retail', 'wholesale'):
             raise SaleError('Choose retail or wholesale pricing.')
         location = validate_location(business.pk, data.get('location_id'))
+        if member and member.role == BusinessMember.EMPLOYEE:
+            require_assigned_shop(member.assigned_shop_id, location.pk)
         if not location.address.strip():
             raise SaleError('Add the billing address for this shop in More → Shops & locations before recording a sale.')
         contact = Contact.objects.filter(business=business, pk=data.get('customer_id'), is_customer=True, is_active=True).first() if data.get('customer_id') else None

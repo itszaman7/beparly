@@ -13,6 +13,7 @@ from sales.models import Sale, SalePayment, SaleReturn
 from stockkeeper.services import business_today
 from .models import DueDateChange, JournalEntry, JournalLine
 from .report_views import ZERO, page, total
+from .report_documents import ReportPage, report_response
 from .sale_reports import previews
 from .services import AccountingError, command_uuid
 from .views import owner, parse_date
@@ -54,7 +55,7 @@ def due_amount(document, cutoff, kind):
     return max(amount, ZERO)
 
 
-def due_report(request, business_id, kind):
+def due_report(request, business_id, kind, export_format=None):
     if request.method != 'GET':
         return error('method_not_allowed', 'Use GET.', 405)
     member, problem = owner(request, business_id, {
@@ -64,7 +65,7 @@ def due_report(request, business_id, kind):
         return problem
     try:
         cutoff = parse_date(request.GET.get('as_of')) or business_today(member.business)
-        number = page(request)
+        window = ReportPage(size=None) if export_format else ReportPage(page(request))
     except AccountingError as exc:
         return error('invalid_input', str(exc))
     if kind == 'customer':
@@ -101,23 +102,23 @@ def due_report(request, business_id, kind):
                 rows.append({'id': str(opening.pk), 'document_type': 'opening', 'number': 'Opening balance',
                     'contact_id': str(opening.supplier_id), 'contact_name': opening.supplier.name,
                     'due_date': None, 'bucket': 'due_date_not_set', 'outstanding': str(amount)})
-    rows.sort(key=lambda row: (row['due_date'] is None, row['due_date'] or '', row['number']))
+    rows.sort(key=lambda row: (row['due_date'] is None, row['due_date'] or '', row['number'], row['id']))
     advance_lines = JournalLine.objects.filter(entry__business=member.business,
         entry__event_date__lte=cutoff, account__code=advance_code)
     advances = total(advance_lines, 'credit') - total(advance_lines, 'debit')
     if kind == 'supplier':
         advances = -advances
-    offset = (number - 1) * 50
-    detail = rows[offset:offset + 50]
-    if kind == 'customer':
+    selected = window.select(rows)
+    detail = window.visible(selected)
+    if kind == 'customer' and not export_format:
         by_sale = previews(member.business, [row['id'] for row in detail])
         for row in detail:
             if row['id'] in by_sale:
                 row.update(by_sale[row['id']])
-    return JsonResponse({'as_of': cutoff.isoformat(), 'buckets': {key: str(value) for key, value in buckets.items()},
+    return report_response(request, member.business, f'{kind}-dues', {
+        'as_of': cutoff.isoformat(), 'buckets': {key: str(value) for key, value in buckets.items()},
         'total_outstanding': str(sum(buckets.values(), ZERO)), 'advances': str(advances),
-        'rows': detail, 'page': number,
-        'next_page': number + 1 if len(rows) > offset + 50 else None})
+        **window.result(detail, selected)}, export_format)
 
 
 @csrf_exempt

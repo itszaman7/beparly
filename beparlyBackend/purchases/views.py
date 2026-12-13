@@ -4,7 +4,7 @@ from io import BytesIO
 from PIL import Image, UnidentifiedImageError
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.http import JsonResponse
@@ -231,6 +231,8 @@ def purchases(request, business_id):
         purchase = save_draft(member.business, session.user,
             command_uuid(request.headers.get('X-Command-ID')), body(request))
         return JsonResponse({'purchase': purchase_data(purchase, True)}, status=201)
+    except PermissionDenied as exc:
+        return error('forbidden', str(exc), 403)
     except (ValueError, StockError, AccountingError, ValidationError) as exc:
         return invalid(exc)
     except IntegrityError:
@@ -255,6 +257,8 @@ def purchase_detail(request, business_id, purchase_id):
         from .batch_actions import record_notes
         result['added_notes'] = record_notes(member.business, 'purchase', purchase.pk)
         return JsonResponse({'purchase': result})
+    except PermissionDenied as exc:
+        return error('forbidden', str(exc), 403)
     except (ValueError, StockError, AccountingError, ValidationError) as exc:
         return invalid(exc)
 
@@ -281,6 +285,8 @@ def purchase_complete(request, business_id, purchase_id):
             command_uuid(request.headers.get('X-Command-ID')), paid, account,
             parse_date(data.get('due_date')) if data.get('due_date') else None)
         return JsonResponse({'purchase': purchase_data(purchase, True)})
+    except PermissionDenied as exc:
+        return error('forbidden', str(exc), 403)
     except (ValueError, StockError, AccountingError, ValidationError) as exc:
         return invalid(exc)
     except IntegrityError:
