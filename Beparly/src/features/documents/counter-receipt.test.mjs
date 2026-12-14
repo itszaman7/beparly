@@ -18,13 +18,15 @@ test('prints the PDF at the configured width without passing API credentials to 
     assert.equal(await options.body.text(), '%PDF-example');
     return Response.json({ status: 'sent' });
   });
-  assert.equal(await printCounterReceipt(documentUrl, 'shop-token'), 'sent');
+  assert.deepEqual(await printCounterReceipt(documentUrl, 'shop-token'), { status: 'sent' });
   assert.equal(fetch.mock.callCount(), 3);
 });
 
 test('an unavailable printer selects the PDF fallback before submitting a job', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('Offline'); });
-  assert.equal(await printCounterReceipt(documentUrl, 'shop-token'), 'unavailable');
+  const result = await printCounterReceipt(documentUrl, 'shop-token');
+  assert.equal(result.status, 'unavailable');
+  assert.match(result.message, /Windows printer helper/);
   assert.equal(fetch.mock.callCount(), 1);
 });
 
@@ -32,7 +34,9 @@ test('a rejected receipt download cannot reach the printer', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async (url) => url === printerUrl
     ? Response.json({ status: 'ready', paper: '80mm' })
     : new Response(null, { status: 403 }));
-  assert.equal(await printCounterReceipt(documentUrl, 'shop-token'), 'unavailable');
+  const result = await printCounterReceipt(documentUrl, 'shop-token');
+  assert.equal(result.status, 'unavailable');
+  assert.match(result.message, /HTTP 403/);
   assert.equal(fetch.mock.callCount(), 2);
 });
 
@@ -42,6 +46,15 @@ test('a lost acknowledgement is reported as unknown and the job is sent only onc
     if (url === documentUrl('80mm')) return new Response('%PDF-example');
     throw new TypeError('Response lost');
   });
-  assert.equal(await printCounterReceipt(documentUrl, 'shop-token'), 'unknown');
+  assert.deepEqual(await printCounterReceipt(documentUrl, 'shop-token'), { status: 'unknown' });
   assert.equal(fetch.mock.callCount(), 3);
+});
+
+test('shows why Windows did not detect a ready printer before downloading the receipt', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ status: 'unavailable', reason: 'no_default' }, { status: 503 }));
+  const result = await printCounterReceipt(documentUrl, 'shop-token');
+  assert.equal(result.status, 'unavailable');
+  assert.match(result.message, /set it as your default printer/);
+  assert.equal(fetch.mock.callCount(), 1);
 });

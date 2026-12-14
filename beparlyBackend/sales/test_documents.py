@@ -98,6 +98,8 @@ class SaleDocumentTests(TestCase):
             render_sale_document(sale, 'receipt', 'A4')
 
     def test_invoice_and_receipt_embed_logo_without_local_path(self):
+        from pypdf import PdfReader
+
         image = BytesIO()
         Image.new('RGB', (120, 60), '#256b5d').save(image, format='PNG')
 
@@ -120,6 +122,9 @@ class SaleDocumentTests(TestCase):
 
         sale = self.sale()
         sale.business.logo = StoredLogo()
+        sale.business.name = 'IRAN COMMUNICATION BD'
+        sale.business.address = 'Eastern Plaza Market(2nd Floor), Shop No. 16'
+        sale.lines[0].product_name = 'iPhone 17 Pro Premium Soft Silicone Rubber Case / Black with Camera Protection'
         original = canvas.Canvas.drawImage
         drawn = []
 
@@ -132,6 +137,13 @@ class SaleDocumentTests(TestCase):
                 with self.subTest(kind=kind):
                     self.assertTrue(render_sale_document(sale, kind).startswith(b'%PDF-'))
         self.assertEqual(len(drawn), 2)
+        for paper in ('58mm', '80mm'):
+            with self.subTest(paper=paper):
+                pages = PdfReader(BytesIO(render_sale_document(sale, 'receipt', paper))).pages
+                self.assertEqual(len(pages), 1)
+                text = pages[0].extract_text()
+                self.assertIn('iPhone 17 Pro', text)
+                self.assertIn('Grand total', text)
 
     def test_long_invoice_paginates(self):
         pdf = render_sale_document(self.sale(count=65), 'invoice')

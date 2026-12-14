@@ -16,13 +16,22 @@ PORT = 17341
 MAX_PDF_BYTES = 8 * 1024 * 1024
 CHECK_PRINTER = """
 $ErrorActionPreference = 'Stop'
-$printer = Get-CimInstance -ClassName Win32_Printer |
-    Where-Object { $_.Name -eq $env:GOTIBOOKS_COUNTER_PRINTER } |
-    Select-Object -First 1
-if (!$printer -or $printer.WorkOffline -or $printer.PrinterStatus -in @(6, 7) -or
-    $printer.ExtendedPrinterStatus -in @(7, 8, 9, 11, 12, 16, 17, 18, 19, 20)) {
-    exit 1
+$printers = Get-CimInstance -ClassName Win32_Printer
+$name = $env:GOTIBOOKS_COUNTER_PRINTER
+$printer = if ($name) {
+    $printers | Where-Object { $_.Name -eq $name } | Select-Object -First 1
+} else {
+    $printers | Where-Object { $_.Default -and $_.PortName -notin @('PORTPROMPT:', 'FILE:', 'NUL:') -and
+        $_.Name -notmatch 'Microsoft Print to PDF|Microsoft XPS Document Writer|OneNote|^Fax$|PDF' } |
+        Select-Object -First 1
 }
+if (!$printer) { exit 2 }
+if ($printer.WorkOffline -or $printer.PrinterStatus -in @(6, 7) -or
+    $printer.ExtendedPrinterStatus -in @(7, 8, 9, 11, 12, 16, 17, 18, 19, 20)) {
+    exit 3
+}
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::WriteLine($printer.Name)
 """
 
 
@@ -34,41 +43,48 @@ class ReceiptPrinter:
         self.sumatra = sumatra
         self.print_lock = Lock()
 
-    def ready(self):
+    def detect_printer(self):
         if not self.sumatra.is_file():
-            return False
+            return None, "pdf_engine_missing"
         try:
             result = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", CHECK_PRINTER],
-                env={**os.environ, "GOTIBOOKS_COUNTER_PRINTER": self.printer},
-                capture_output=True, timeout=4,
+                env={**os.environ, "GOTIBOOKS_COUNTER_PRINTER": self.printer or ""},
+                capture_output=True, encoding="utf-8", errors="replace", timeout=4,
             )
-            return result.returncode == 0
         except (OSError, subprocess.TimeoutExpired):
-            return False
+            return None, "detection_failed"
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip(), None
+        if result.returncode == 2:
+            return None, "configured_missing" if self.printer else "no_default"
+        if result.returncode == 3:
+            return None, "offline"
+        return None, "detection_failed"
 
     def print_pdf(self, pdf):
         if not self.print_lock.acquire(blocking=False):
-            return "unavailable"
+            return "unavailable", "busy"
         try:
-            if not self.ready():
-                return "unavailable"
+            printer, reason = self.detect_printer()
+            if not printer:
+                return "unavailable", reason
             with tempfile.TemporaryDirectory(prefix="gotibooks-receipt-") as folder:
                 path = Path(folder) / "receipt.pdf"
                 path.write_bytes(pdf)
                 try:
                     result = subprocess.run(
-                        [str(self.sumatra), "-print-to", self.printer, "-print-settings",
+                        [str(self.sumatra), "-print-to", printer, "-print-settings",
                          "noscale", "-silent", str(path)],
                         timeout=20,
                     )
                 except OSError:
-                    return "unavailable"
+                    return "unavailable", "pdf_engine_failed"
                 except subprocess.TimeoutExpired:
-                    return "unknown"
-                return "sent" if result.returncode == 0 else "unknown"
+                    return "unknown", None
+                return ("sent", None) if result.returncode == 0 else ("unknown", None)
         except OSError:
-            return "unknown"
+            return "unknown", None
         finally:
             self.print_lock.release()
 
@@ -88,10 +104,12 @@ class ReceiptHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def reply(self, code, status=None):
+    def reply(self, code, status=None, reason=None):
         data = {"status": status}
         if status == "ready":
             data["paper"] = self.server.printer.paper
+        if reason:
+            data["reason"] = reason
         body = json.dumps(data).encode() if status else b""
         self.send_response(code)
         self.send_header("Access-Control-Allow-Origin", self.server.printer.origin)
@@ -116,8 +134,8 @@ class ReceiptHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.check_request("/receipt"):
-            ready = self.server.printer.ready()
-            self.reply(200 if ready else 503, "ready" if ready else "unavailable")
+            printer, reason = self.server.printer.detect_printer()
+            self.reply(200 if printer else 503, "ready" if printer else "unavailable", reason)
 
     @property
     def job_path(self):
@@ -141,14 +159,14 @@ class ReceiptHandler(BaseHTTPRequestHandler):
         if len(pdf) != length or not pdf.startswith(b"%PDF-"):
             self.reply(400, "unavailable")
             return
-        status = self.server.printer.print_pdf(pdf)
-        self.reply({"sent": 200, "unavailable": 503, "unknown": 502}[status], status)
+        status, reason = self.server.printer.print_pdf(pdf)
+        self.reply({"sent": 200, "unavailable": 503, "unknown": 502}[status], status, reason)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--origin", required=True, help="Exact HTTPS address of the GotiBooks web app")
-    parser.add_argument("--printer", required=True, help="Printer name from Windows Settings")
+    parser.add_argument("--printer", help="Printer name from Windows Settings (defaults to the Windows default printer)")
     parser.add_argument("--paper", choices=("58mm", "80mm"), default="80mm")
     parser.add_argument("--sumatra", required=True, type=Path, help="Path to SumatraPDF.exe")
     args = parser.parse_args()

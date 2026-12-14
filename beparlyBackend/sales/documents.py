@@ -67,25 +67,44 @@ def render_sale_document(sale, kind, paper=None):
     if paper not in (('58mm', '80mm') if receipt else ('A4', 'A5')):
         raise ValueError('Choose a supported paper size for this document.')
     width, height = ((58 if paper == '58mm' else 80) * mm, 220 * mm) if receipt else (A5 if paper == 'A5' else A4)
+    margin = (5 if paper == '58mm' else 7) * mm if receipt else (12 if paper == 'A5' else 16) * mm
+    left, right = margin, width - margin
+    money = lambda value: _money(value, sale.business.show_currency_symbol)
+    returned = sum((row.amount for row in sale.returns.all()), Decimal('0'))
+    total, due = sale.total - returned, sale.total - returned - sale.paid
+    footer = sale.business.invoice_footer_text.strip()
+    items = list(sale.lines.all())
+
+    def receipt_item_layout(item, name, quantity):
+        amount = money(item.line_total)
+        quantity_width = right - left - pdfmetrics.stringWidth(amount, font, 8.5) - 3 * mm
+        return (_wrap(name, font, 8.5, right - left),
+                _wrap(f'{quantity} x {money(item.unit_price)}', font, 8, quantity_width), amount)
+
     if receipt:
-        inner_width = width - (10 if paper == '58mm' else 14) * mm
-        estimated_rows = sum((len(_wrap(line.product_name + (f' / {line.variant_name}' if line.variant_name else ''),
-            font, 8, inner_width)) + 2) * 5 for line in sale.lines.all())
-        footer_rows = len(_wrap(sale.business.invoice_footer_text, font, 8, inner_width))
-        company_rows = len(_wrap(sale.business.name, font, 12, inner_width))
-        height = max(140 * mm, min(500 * mm, (95 + estimated_rows + footer_rows * 5 + (company_rows - 1) * 6) * mm))
+        inner_width = right - left
+        receipt_title = f'RECEIPT {sale.invoice_number}'
+        customer = f'Customer: {sale.customer_name_snapshot or "Walk-in Customer"}'
+        header = (17 if sale.business.logo else 0) + 17
+        header += 6 * len(_wrap(sale.business.name, font, 12, inner_width))
+        header += sum(4 * len(_wrap(detail, font, 8, inner_width))
+                      for detail in (sale.business.phone, sale.business.address) if detail)
+        header += 5 * (1 + len(_wrap(receipt_title, font, 9, inner_width)) + len(_wrap(customer, font, 8, inner_width)))
+        receipt_rows = []
+        for item in items:
+            name = item.product_name + (f' / {item.variant_name}' if item.variant_name else '')
+            receipt_rows.append(receipt_item_layout(item, name, f'{item.quantity:g} {item.unit_name}'))
+        row_height = sum((len(names) + len(quantities)) * 4.5 + 2.5 for names, quantities, _ in receipt_rows)
+        totals_height = 6 * (5 + sum(bool(value) for value in (sale.discount, sale.delivery_fee, returned)))
+        footer_height = 13 + 4.5 * len(_wrap(footer, font, 8, inner_width)) if footer else 0
+        height = max(90 * mm, min(500 * mm, (header + row_height + totals_height + footer_height + 9) * mm))
     stream = BytesIO()
     pdf = canvas.Canvas(stream, pagesize=(width, height), pageCompression=1)
     pdf.setTitle(f'{sale.invoice_number} - {"Receipt" if receipt else "Invoice"}')
-    margin = (5 if paper == '58mm' else 7) * mm if receipt else (12 if paper == 'A5' else 16) * mm
-    left, right = margin, width - margin
     qty_edge = left + (18 if paper == 'A5' else 22) * mm
     desc_edge = left + (74 if paper == 'A5' else 113) * mm
     price_edge = left + (98 if paper == 'A5' else 142) * mm
     y = height - (9 * mm if receipt else 16 * mm)
-    money = lambda value: _money(value, sale.business.show_currency_symbol)
-    returned = sum((row.amount for row in sale.returns.all()), Decimal('0'))
-    total, due = sale.total - returned, sale.total - returned - sale.paid
 
     def draw(value, x, baseline, size=9, color=INK, align='left'):
         pdf.setFillColor(color)
@@ -114,10 +133,10 @@ def render_sale_document(sale, kind, paper=None):
 
     def ensure(space, table=False):
         nonlocal y
-        if y - space >= 22 * mm:
+        if y - space >= (6 if receipt else 22) * mm:
             return
         pdf.showPage()
-        y = height - 16 * mm
+        y = height - (9 if receipt else 16) * mm
         for part in _wrap(f'{sale.business.name} / {sale.invoice_number} - continued', font, 9, right - left):
             draw(part, left, y, 9)
             y -= 5 * mm
@@ -161,9 +180,9 @@ def render_sale_document(sale, kind, paper=None):
         y -= 2 * mm
         rule()
         y -= 6 * mm
-        block(f'RECEIPT {sale.invoice_number}', left, right - left, 9)
+        block(receipt_title, left, right - left, 9)
         block(f'Date: {sale.invoice_date:%d %b %Y}', left, right - left, 8)
-        block(f'Customer: {sale.customer_name_snapshot or "Walk-in Customer"}', left, right - left, 8)
+        block(customer, left, right - left, 8)
     else:
         draw('SALES INVOICE', width / 2, y, 17, INK, 'center')
         y -= 13 * mm
@@ -204,16 +223,12 @@ def render_sale_document(sale, kind, paper=None):
             y -= 3 * mm
         heading()
 
-    items = list(sale.lines.all())
     for index, item in enumerate(items, 1):
         name = item.product_name + (f' / {item.variant_name}' if item.variant_name else '')
         quantity = f'{item.quantity:g} {item.unit_name}'
         if receipt:
-            lines = _wrap(name, font, 8.5, right - left)
-            amount = money(item.line_total)
-            quantity_width = right - left - pdfmetrics.stringWidth(amount, font, 8.5) - 3 * mm
-            quantity_lines = _wrap(f'{quantity} x {money(item.unit_price)}', font, 8, quantity_width)
-            ensure((len(lines) + len(quantity_lines) + 1) * 5 * mm + (55 * mm if index == len(items) else 0))
+            lines, quantity_lines, amount = receipt_rows[index - 1]
+            ensure(((len(lines) + len(quantity_lines)) * 4.5 + 2.5) * mm)
             for part in lines:
                 draw(part, left, y, 8.5)
                 y -= 4.5 * mm
@@ -256,7 +271,7 @@ def render_sale_document(sale, kind, paper=None):
             for edge in (left, qty_edge, desc_edge, price_edge, right):
                 pdf.line(edge, top, edge, y)
 
-    ensure(75 * mm if not receipt else 55 * mm)
+    ensure((totals_height if receipt else 75) * mm)
     if receipt:
         rule()
         y -= 6 * mm
@@ -286,7 +301,6 @@ def render_sale_document(sale, kind, paper=None):
     total_row('Grand total', money(total), True)
     total_row('Paid amount', money(sale.paid))
     total_row('Due amount', money(due), due > 0)
-    footer = sale.business.invoice_footer_text.strip()
     if footer:
         lines = _wrap(footer, font, 8, right - left)
         ensure(len(lines) * 4.5 * mm + 13 * mm)

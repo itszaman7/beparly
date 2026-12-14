@@ -1,13 +1,14 @@
 import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
+import * as Print from 'expo-print';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { toast } from 'tamagui/toast';
 import { AppText as Text } from '@/components/app-text';
 import { AppSymbol } from '@/components/app-symbol';
 import { RefreshableScrollView } from '@/components/refreshable-scroll-view';
 import { useAuth } from '@/features/auth/auth-context';
 import { printCounterReceipt } from '@/features/documents/counter-receipt';
+import { getAuthorizedPdf } from '@/features/documents/authorized-pdf';
 import { api, SaleRecord } from '@/services/api';
 import { displayDocumentNumber } from '@/utils/document-number';
 
@@ -24,6 +25,10 @@ function ReceiptButton({ saleId }: { saleId: string }) {
   const { session } = useAuth();
   const account = session?.account;
   const [status, setStatus] = useState<'idle' | 'sending' | 'sent' | 'unknown'>('idle');
+  const [message, setMessage] = useState('');
+  const canPrint = !!account && (account.role === 'owner' || account.uses_legacy_access !== false
+    || account.permissions?.includes('sales.print'));
+  const windows = Platform.OS === 'web' && /Windows/i.test(navigator.userAgent);
   const sending = useRef(false);
   const focus = useRef<symbol | null>(null);
   useFocusEffect(useCallback(() => {
@@ -33,42 +38,56 @@ function ReceiptButton({ saleId }: { saleId: string }) {
 
   async function printReceipt() {
     if (sending.current || !session || !account) return;
-    const openPdf = () => router.push(`/sales/${saleId}/document?kind=receipt` as Href);
-    const canPrint = account.role === 'owner' || account.uses_legacy_access !== false
-      || account.permissions?.includes('sales.print');
-    if (Platform.OS !== 'web' || !/Windows/i.test(navigator.userAgent) || !canPrint || status !== 'idle') {
-      openPdf();
-      return;
-    }
+    if (!canPrint || status !== 'idle') return;
 
     const activeFocus = focus.current;
     sending.current = true;
     setStatus('sending');
-    const result = await printCounterReceipt(
-      (paper) => api.documentUrl(account.business.id, saleId, 'receipt', paper, 'print'),
-      session.token,
-    );
-    sending.current = false;
-    setStatus(result === 'unavailable' ? 'idle' : result);
-    if (!activeFocus || focus.current !== activeFocus) return;
-    if (result === 'sent') {
-      toast.success('Receipt sent to the printer.');
-    } else {
-      toast.info(result === 'unknown'
-        ? 'Print status is unknown. Check the printer before printing again.'
-        : 'Direct printing is unavailable. Opening the receipt PDF.');
-      openPdf();
+    setMessage('');
+    try {
+      const documentUrl = (paper: '58mm' | '80mm') => api.documentUrl(account.business.id, saleId, 'receipt', paper, 'print');
+      if (windows) {
+        const result = await printCounterReceipt(documentUrl, session.token);
+        if (!activeFocus || focus.current !== activeFocus) return;
+        if (result.status === 'unavailable') setMessage(result.message);
+        if (result.status === 'sent') {
+          setMessage('Receipt sent to the Windows print queue.');
+          setStatus('sent');
+        }
+        if (result.status === 'unknown') {
+          setMessage('The Windows helper did not confirm the job. Check the print queue before printing again.');
+          setStatus('unknown');
+        }
+      } else {
+        const { business } = await api.businessProfile(session.token, account.business.id);
+        const { uri } = await getAuthorizedPdf(documentUrl(business.receipt_paper ?? '80mm'), session.token);
+        if (!activeFocus || focus.current !== activeFocus) return;
+        await Print.printAsync({ uri });
+      }
+    } catch (problem) {
+      if (focus.current === activeFocus) {
+        const detail = problem instanceof Error ? problem.message : 'Could not open the system print dialog.';
+        setMessage(detail);
+      }
+    } finally {
+      sending.current = false;
+      setStatus((current) => current === 'sending' ? 'idle' : current);
     }
   }
 
-  return (
-    <Pressable style={styles.secondary} accessibilityRole="button" disabled={status === 'sending'} onPress={() => void printReceipt()}>
-      <AppSymbol name="receipt" size={18} color="#006D64" />
-      <Text style={styles.secondaryText}>
-        {status === 'sending' ? 'Sending receipt…' : status === 'idle' ? 'Print Receipt' : 'View Receipt PDF'}
-      </Text>
+  return <>
+    {canPrint && (windows || Platform.OS !== 'web') && (status === 'idle' || status === 'sending') &&
+      <Pressable style={styles.secondary} accessibilityRole="button" disabled={status === 'sending'} onPress={() => void printReceipt()}>
+        <AppSymbol name="receipt" size={18} color="#006D64" />
+        <Text style={styles.secondaryText}>{status === 'sending' ? 'Preparing receipt…' : 'Print Receipt'}</Text>
+      </Pressable>}
+    {message ? <Text accessibilityLiveRegion="polite" style={styles.muted}>{message}</Text> : null}
+    <Pressable style={styles.secondary} accessibilityRole="button" disabled={status === 'sending'}
+      onPress={() => router.push(`/sales/${saleId}/document?kind=receipt` as Href)}>
+      <Text style={styles.secondaryText}>{canPrint && Platform.OS === 'web' ? 'View Receipt PDF / System Print' : 'View Receipt PDF'}</Text>
     </Pressable>
-  );
+    {canPrint && Platform.OS === 'android' ? <Text style={styles.muted}>Select a printer in Android’s print dialog. Bluetooth and USB require a compatible print service.</Text> : null}
+  </>;
 }
 function Summary({ label, value, strong = false }: { label: string; value: string; strong?: boolean }) { return <View style={styles.summaryRow}><Text style={styles.label}>{label}</Text><Text style={[styles.value, strong && styles.strong]}>{value}</Text></View>; }
 const styles = StyleSheet.create({ safe: { flex: 1, backgroundColor: '#F6F8F7' }, content: { width: '100%', maxWidth: 560, alignSelf: 'center', padding: 20, gap: 12 }, header: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 10 }, back: { width: 42, height: 42, borderRadius: 21, backgroundColor: 'white', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#E5ECE9' }, eyebrow: { color: '#006D64', fontSize: 10, fontWeight: '800', letterSpacing: 1 }, title: { color: '#15211F', fontSize: 24, fontWeight: '800' }, success: { alignItems: 'center', gap: 5, backgroundColor: '#E9F8F3', borderRadius: 18, padding: 24 }, check: { width: 52, height: 52, borderRadius: 26, backgroundColor: '#006D64', alignItems: 'center', justifyContent: 'center', marginBottom: 4 }, successTitle: { color: '#006D64', fontSize: 18, fontWeight: '800' }, muted: { color: '#52635E', fontSize: 13 }, summary: { backgroundColor: 'white', borderRadius: 16, padding: 16, borderWidth: 1, borderColor: '#E5ECE9', gap: 13 }, summaryRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 }, label: { color: '#52635E', fontSize: 13 }, value: { flex: 1, textAlign: 'right', color: '#15211F', fontSize: 13, fontWeight: '700' }, strong: { color: '#006D64', fontSize: 21 }, primary: { minHeight: 52, flexDirection: 'row', gap: 8, borderRadius: 15, backgroundColor: '#006D64', alignItems: 'center', justifyContent: 'center' }, primaryText: { color: 'white', fontWeight: '800', fontSize: 15 }, secondary: { minHeight: 52, flexDirection: 'row', gap: 8, borderRadius: 15, backgroundColor: '#DDF3EF', alignItems: 'center', justifyContent: 'center' }, secondaryText: { color: '#006D64', fontWeight: '800', fontSize: 15 }, actions: { flexDirection: 'row', gap: 10 }, action: { flex: 1, minHeight: 48, backgroundColor: 'white', borderRadius: 13, borderWidth: 1, borderColor: '#E5ECE9', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 }, actionText: { color: '#15211F', fontWeight: '700', fontSize: 12 } });

@@ -24,12 +24,16 @@ For Android, sign in to Expo, link the project with `npx eas-cli@latest build:co
 
 ## One-tap receipt printing on a Windows counter
 
-Install the printer's Windows driver, set its paper size to match the roll, and print a Windows test page. Install Python and [SumatraPDF](https://www.sumatrapdfreader.org/). On the checkout PC, run this from the `Beparly` directory with the shop's exact web origin, Windows printer name, roll width and SumatraPDF executable path:
+Install the Windows driver for the USB, Bluetooth, or network printer. Set its paper size to match the roll and print a Windows test page. Install Python and [SumatraPDF](https://www.sumatrapdfreader.org/). On the checkout PC, run this from the `Beparly` directory with the shop's exact web origin, roll width and SumatraPDF executable path:
 
 ```powershell
-python scripts/counter_printer.py --origin "https://shop.example.com" --printer "POS-80" --paper 80mm --sumatra "C:\Program Files\SumatraPDF\SumatraPDF.exe"
+python scripts/counter_printer.py --origin "https://shop.example.com" --paper 80mm --sumatra "C:\Program Files\SumatraPDF\SumatraPDF.exe"
 ```
 
 Keep the helper running under the Windows account that uses the printer. Use Chrome or Edge and allow local network access for the GotiBooks site if prompted. Use the actual web app origin with no trailing slash. For web development, use the exact localhost origin including the port. The helper listens only on the checkout PC and accepts jobs from that origin. The browser sends the receipt PDF to the helper without passing shop credentials.
 
-Complete a test sale and tap **Print Receipt**. Check that the receipt prints at the correct width and that Bangla, if used, renders clearly. The app reports when the job is sent to Windows. The printer driver controls scaling and cutting, and some USB drivers may still queue jobs while paper is out or the printer is disconnected. Stop the helper and try another test receipt to verify that the PDF opens. If job status is uncertain, check the printer or Windows queue before printing the PDF.
+The helper detects the Windows default physical printer. To use a specific printer, pass its exact Windows name with `--printer "POS-80"`. After a test sale, tap **Print Receipt** and check roll width and Bangla text on paper. A sent job has reached the Windows print queue. The driver controls scaling and cutting. If the helper is unavailable, the app shows the cause it could determine and **View Receipt PDF / System Print** opens the browser’s print workflow. If submission status is uncertain, check the Windows queue before printing again.
+
+## Receipt printing on Android
+
+**Print Receipt** opens Android’s printer picker for the selected roll width. Pair a Bluetooth printer or connect a USB printer with an OTG cable, and enable a compatible Android print service from the manufacturer that can discover that printer over its connection type. Printer models that only support raw ESC/POS commands require a separate vendor integration. The PDF can also be opened and shared from the sale.
