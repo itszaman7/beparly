@@ -514,25 +514,38 @@ class ProductApiTests(TestCase):
         product_id = self.call('post', self.base + 'products/', {'name': 'Photo'}, command=uuid.uuid4()).json()['product']['id']
         path = self.base + f'products/{product_id}/image/'
 
-        def png(color):
+        def photo(color, image_format='PNG', extension='png'):
             data = io.BytesIO()
-            Image.new('RGB', (12, 12), color).save(data, format='PNG')
+            Image.new('RGB', (12, 12), color).save(data, format=image_format)
             data.seek(0)
-            data.name = 'photo.png'
+            data.name = f'photo.{extension}'
             return data
 
-        denied = self.client.post(path, {'image': png('red')}, HTTP_AUTHORIZATION=f'Bearer {self.other_token}')
+        denied = self.client.post(path, {'image': photo('red')}, HTTP_AUTHORIZATION=f'Bearer {self.other_token}')
         self.assertEqual(denied.status_code, 404)
-        first = self.client.post(path, {'image': png('red')}, HTTP_AUTHORIZATION=f'Bearer {self.token}')
+        command_id = str(uuid.uuid4())
+        first = self.client.post(path, {'image': photo('red')}, HTTP_AUTHORIZATION=f'Bearer {self.token}',
+                                 HTTP_X_COMMAND_ID=command_id)
         self.assertEqual(first.status_code, 200, first.content)
         old_key = Product.objects.get(pk=product_id).image_key
         self.assertTrue(old_key.endswith('.webp'))
-        second = self.client.post(path, {'image': png('blue')}, HTTP_AUTHORIZATION=f'Bearer {self.token}')
-        self.assertEqual(second.status_code, 200, second.content)
-        self.assertNotEqual(Product.objects.get(pk=product_id).image_key, old_key)
+        replay = self.client.post(path, {'image': photo('red')}, HTTP_AUTHORIZATION=f'Bearer {self.token}',
+                                  HTTP_X_COMMAND_ID=command_id)
+        self.assertEqual(replay.status_code, 200, replay.content)
+        self.assertEqual(Product.objects.get(pk=product_id).image_key, old_key)
+        for image_format, extension in (('JPEG', 'jpg'), ('WEBP', 'webp')):
+            with self.subTest(image_format=image_format):
+                replaced = self.client.post(path, {'image': photo('blue', image_format, extension)},
+                                            HTTP_AUTHORIZATION=f'Bearer {self.token}',
+                                            HTTP_X_COMMAND_ID=str(uuid.uuid4()))
+                self.assertEqual(replaced.status_code, 200, replaced.content)
+                new_key = Product.objects.get(pk=product_id).image_key
+                self.assertTrue(new_key.endswith('.webp'))
+                self.assertNotEqual(new_key, old_key)
+                old_key = new_key
         removed = self.client.delete(path, HTTP_AUTHORIZATION=f'Bearer {self.token}')
         self.assertEqual(removed.status_code, 200)
         self.assertEqual(Product.objects.get(pk=product_id).image_key, '')
         self.assertEqual(list(AuditEvent.objects.filter(product_id=product_id, action__startswith='image_')
                              .order_by('created_at').values_list('action', flat=True)),
-                         ['image_added', 'image_replaced', 'image_removed'])
+                         ['image_added', 'image_replaced', 'image_replaced', 'image_removed'])

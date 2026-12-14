@@ -216,7 +216,9 @@ export function ProductFormScreen({ editing = false }: { editing?: boolean }) {
   const [categoryPickerOpen, setCategoryPickerOpen] = useState(false); const [categoryModalOpen, setCategoryModalOpen] = useState(false);
   const [categoryKind, setCategoryKind] = useState<'main' | 'sub'>('main'); const [categoryParent, setCategoryParent] = useState<string | null>(null);
   const [categoryParentOpen, setCategoryParentOpen] = useState(false); const [categoryParentSearch, setCategoryParentSearch] = useState('');
-  const [imageUri, setImageUri] = useState<string | null>(null); const [currentImage, setCurrentImage] = useState<string | null>(null);
+  const [photo, setPhoto] = useState<{ uri: string; file?: File } | null>(null);
+  const imageUri = photo?.uri;
+  const [currentImage, setCurrentImage] = useState<string | null>(null);
   const [libraryImage, setLibraryImage] = useState<{ id: string; image_url: string } | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [removeImage, setRemoveImage] = useState(false); const [more, setMore] = useState(false);
@@ -254,7 +256,7 @@ export function ProductFormScreen({ editing = false }: { editing?: boolean }) {
       setSimpleAttributes(Object.entries(product.specifications ?? {}).map(([name, value]) => ({ name, value })));
       setBuying(product.purchase_price ?? ''); setSelling(product.retail_price ?? ''); setWholesale(product.wholesale_price ?? '');
       setSku(''); setBarcode(''); setUnit(product.base_unit); setMinimum(product.minimum_stock); setTracking(product.tracking_mode);
-      setOpeningQuantity(''); setOpeningLot(''); setOpeningExpiry(''); setCurrentImage(null); setImageUri(null);
+      setOpeningQuantity(''); setOpeningLot(''); setOpeningExpiry(''); setCurrentImage(null); setPhoto(null);
       if (product.product_type === 'variant') {
         const sourceVariants = (variants ?? []).filter((variant) => variant.is_active);
         const names = [...new Set(sourceVariants.flatMap((variant) => Object.keys(variant.selections)))];
@@ -274,10 +276,17 @@ export function ProductFormScreen({ editing = false }: { editing?: boolean }) {
       const result = camera ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1 }) : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1 });
       if (result.canceled || !result.assets?.length) return;
       const asset = result.assets[0];
-      const context = ImageManipulator.manipulate(asset.uri);
-      if (asset.width > 800 || asset.height > 800) context.resize(asset.width >= asset.height ? { width: 800, height: null } : { width: null, height: 800 });
-      const image = await (await context.renderAsync()).saveAsync({ format: SaveFormat.JPEG, compress: 0.82 });
-      setImageUri(image.uri); setLibraryImage(null); setRemoveImage(false);
+      const file = Platform.OS === 'web' ? asset.file : undefined;
+      if (file && file.size > 0 && file.size <= 5 * 1024 * 1024 && asset.width * asset.height <= 25_000_000
+          && ['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+        setPhoto({ uri: asset.uri, file });
+      } else {
+        const context = ImageManipulator.manipulate(asset.uri);
+        if (asset.width > 800 || asset.height > 800) context.resize(asset.width >= asset.height ? { width: 800, height: null } : { width: null, height: 800 });
+        const image = await (await context.renderAsync()).saveAsync({ format: SaveFormat.JPEG, compress: 0.82 });
+        setPhoto({ uri: image.uri });
+      }
+      setLibraryImage(null); setRemoveImage(false);
     } catch { toast.error('Could not prepare this photo. Try another image.'); }
   }
   async function save() {
@@ -317,11 +326,11 @@ export function ProductFormScreen({ editing = false }: { editing?: boolean }) {
       const result = editing && id ? await api.updateProduct(token, businessId, id, input, command) : await api.createProduct(token, businessId, creationInput, command);
       savedId = result.product.id;
       if (libraryImage) await api.attachMedia(token, businessId, libraryImage.id, 'product', result.product.id);
-      else if (imageUri) {
-        try { await api.uploadProductImage(token, businessId, result.product.id, imageUri, command); }
+      else if (photo) {
+        try { await api.uploadProductImage(token, businessId, result.product.id, photo.file ?? photo.uri, command); }
         catch (cause) {
           if (Platform.OS === 'web' || !(cause instanceof ApiError) || cause.status !== 0) throw cause;
-          const file = await stageProductImage(imageUri, command);
+          const file = await stageProductImage(photo.uri, command);
           await queueProduct(session?.user.id ?? 0, command, businessId, 'update', result.product.id, input, file);
           photoPending = true;
         }
@@ -331,7 +340,8 @@ export function ProductFormScreen({ editing = false }: { editing?: boolean }) {
       router.replace(`/products/${result.product.id}` as Href);
     } catch (cause) {
       if (savedId) {
-        toast.error('Product saved, but its photo could not be updated. Open Edit Product to retry the photo.');
+        const detail = cause instanceof ApiError ? cause.message : 'The photo could not be updated.';
+        toast.error(`Product saved. ${detail} Open Edit Product to retry the photo.`);
         router.replace(`/products/${savedId}` as Href);
         return;
       }
@@ -363,7 +373,7 @@ export function ProductFormScreen({ editing = false }: { editing?: boolean }) {
       } catch (cause) { toast.error(cause instanceof Error ? cause.message : 'Could not refresh product choices.'); }
     }} style={{ flex: 1 }} contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
       <MediaPicker visible={libraryOpen} onClose={() => setLibraryOpen(false)} onSelect={(item) => {
-        setLibraryImage(item); setCurrentImage(item.image_url); setImageUri(null); setRemoveImage(false);
+        setLibraryImage(item); setCurrentImage(item.image_url); setPhoto(null); setRemoveImage(false);
       }} />
       {!!duplicateId && <View style={styles.duplicateNotice}><AppSymbol name="duplicate" size={20} color={palette.purple} /><Text style={styles.muted}>Review this copy before saving. It starts with new SKU and barcode codes, no photo, stock, batches, packaging, or history.</Text></View>}
       <View style={styles.formSection}><FormHeading icon="products" title="Product details" help="Add the shared photo and name used to find this product." />
@@ -376,11 +386,11 @@ export function ProductFormScreen({ editing = false }: { editing?: boolean }) {
               : <View style={styles.photoPlaceholder}><Text style={styles.photoPlus}>+</Text><Text style={styles.photoHint}>Add photo</Text></View>}
           </Pressable>
           <View style={styles.photoActions}>
-            <Text style={styles.muted}>A clear photo helps you find this product quickly.</Text>
+            <Text style={styles.muted}>PNG, JPG (JPEG), or WebP</Text>
             <Pressable accessibilityRole="button" onPress={() => void pick(false)} style={styles.photoButton}><Text style={styles.link}>Choose from gallery</Text></Pressable>
             <Pressable accessibilityRole="button" onPress={() => setLibraryOpen(true)} style={styles.photoButton}><Text style={styles.link}>Choose from media library</Text></Pressable>
             <Pressable accessibilityRole="button" onPress={() => void pick(true)} style={styles.photoButton}><Text style={styles.link}>Take photo</Text></Pressable>
-            {!!(imageUri || currentImage) && <Pressable accessibilityRole="button" onPress={() => { setImageUri(null); setLibraryImage(null); setRemoveImage(true); }} style={styles.photoButton}><Text style={styles.removeLink}>Remove photo</Text></Pressable>}
+            {!!(imageUri || currentImage) && <Pressable accessibilityRole="button" onPress={() => { setPhoto(null); setLibraryImage(null); setRemoveImage(true); }} style={styles.photoButton}><Text style={styles.removeLink}>Remove photo</Text></Pressable>}
           </View>
         </View>
       </View>

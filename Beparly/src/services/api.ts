@@ -158,14 +158,14 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELE
   return result as T;
 }
 
-async function uploadImage(token: string, businessId: number, productId: string, uri: string, commandId?: string): Promise<{ product: Product }> {
-  return uploadPublicImage(`businesses/${businessId}/products/${productId}/image/`, token, uri, 'product.jpg', 'Could not upload image.', commandId) as Promise<{ product: Product }>;
+async function uploadImage(token: string, businessId: number, productId: string, source: string | File, commandId?: string): Promise<{ product: Product }> {
+  return uploadPublicImage(`businesses/${businessId}/products/${productId}/image/`, token, source, 'product.jpg', 'Could not upload image.', commandId) as Promise<{ product: Product }>;
 }
 
-async function uploadPublicImage(path: string, token: string, uri: string, filename: string, fallback: string, commandId?: string): Promise<unknown> {
+async function uploadPublicImage(path: string, token: string, source: string | File, filename: string, fallback: string, commandId?: string): Promise<unknown> {
   const url = `${apiBaseUrl()}/api/v1/${path}`;
-  if (Platform.OS !== 'web' && uri.startsWith('file:')) {
-    const file = new ExpoFile(uri);
+  if (Platform.OS !== 'web' && typeof source === 'string' && source.startsWith('file:')) {
+    const file = new ExpoFile(source);
     if (!file.exists || !file.size) throw new ApiError('The selected photo is no longer available on this device.', 422);
     let result: { status: number; body: string };
     try {
@@ -174,7 +174,7 @@ async function uploadPublicImage(path: string, token: string, uri: string, filen
           ...(commandId ? { 'X-Command-ID': commandId } : {}) } });
     } catch (cause) {
       console.warn('Photo upload transport failed', cause);
-      throw new ApiError('Photo upload could not reach the server. It will retry when connected.', 0);
+      throw new ApiError('Photo upload could not reach the server. Check your connection and retry.', 0);
     }
     let data: { error?: { message?: string } } | null = null;
     try { data = JSON.parse(result.body); } catch { /* An upstream proxy may return HTML. */ }
@@ -183,11 +183,21 @@ async function uploadPublicImage(path: string, token: string, uri: string, filen
     return data;
   }
   const data = new FormData();
-  if (Platform.OS === 'web' || uri.startsWith('data:')) {
-    const blob = await (await fetch(uri)).blob();
+  if (typeof source !== 'string') {
+    data.append('image', source, source.name);
+  } else if (Platform.OS === 'web' || source.startsWith('data:')) {
+    let blob: Blob;
+    try {
+      const photo = await fetch(source);
+      if (!photo.ok) throw new Error('Photo could not be read.');
+      blob = await photo.blob();
+    } catch {
+      throw new ApiError('The selected photo could not be read. Choose it again.', 422);
+    }
+    if (!blob.size) throw new ApiError('The selected photo is empty. Choose another image.', 422);
     data.append('image', blob, filename);
   } else {
-    data.append('image', { uri, name: filename, type: 'image/jpeg' } as unknown as Blob);
+    data.append('image', { uri: source, name: filename, type: 'image/jpeg' } as unknown as Blob);
   }
   let response: Response;
   try {
@@ -197,10 +207,12 @@ async function uploadPublicImage(path: string, token: string, uri: string, filen
     });
   } catch (cause) {
     console.warn('Photo upload transport failed', cause);
-    throw new ApiError('Photo upload could not reach the server. It will retry when connected.', 0);
+    throw new ApiError('Photo upload could not reach the server. Check your connection and retry.', 0);
   }
   const result = await response.json().catch(() => null);
+  if (response.status === 413) throw new ApiError('The photo is too large to upload. Choose a smaller image.', 413);
   if (!response.ok) throw new ApiError(result?.error?.message ?? fallback, response.status);
+  if (!result) throw new ApiError('The server returned an unexpected photo response.', response.status);
   return result;
 }
 
