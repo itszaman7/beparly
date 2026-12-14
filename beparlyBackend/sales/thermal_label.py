@@ -28,9 +28,11 @@ def render_thermal_label(sale):
     total = sale.total - returned
     due = total - sale.paid
 
+    business_name = _wrap(sale.business.name, font, 11, right - left)
     business_address = _wrap(sale.business.address, font, 7.5, right - left) if sale.business.address else []
     customer_address = _address(sale.customer_address_snapshot)
     address_lines = _wrap(customer_address, font, 7.5, right - left) if customer_address else []
+    customer_name = _wrap(f'To: {sale.customer_name_snapshot or "Walk-in Customer"}', font, 8, right - left - 4 * mm)
     footer = sale.business.invoice_footer_text.strip() or 'THANK YOU!'
     footer_lines = _wrap(footer, font, 8, right - left)
 
@@ -80,7 +82,8 @@ def render_thermal_label(sale):
 
     for page_number, page_rows in enumerate(pages, 1):
         item_height = sum(row[2] for row in page_rows)
-        content_height = (115 + len(business_address) * 4 + len(address_lines) * 4 +
+        content_height = (115 + (len(business_name) - 1) * 5 + (len(customer_name) - 1) * 4 +
+                          len(business_address) * 4 + len(address_lines) * 4 +
                           len(footer_lines) * 4 + total_rows * 5 + item_height / mm) * mm
         height = max(125 * mm, content_height)
         rotated = settings['rotation'] in (90, 270)
@@ -107,7 +110,7 @@ def render_thermal_label(sale):
 
         draw('SALE LABEL', width / 2, y, 9, BLACK, 'center')
         y -= 6 * mm
-        for part in _wrap(sale.business.name, font, 11, right - left):
+        for part in business_name:
             draw(part, width / 2, y, 11, BLACK, 'center')
             y -= 5 * mm
         for part in business_address:
@@ -126,7 +129,7 @@ def render_thermal_label(sale):
         y -= 5 * mm
         draw(f'Order: {sale.invoice_number}', left + 2 * mm, y, 8)
         y -= 5 * mm
-        for part in _wrap(f'To: {sale.customer_name_snapshot or "Walk-in Customer"}', font, 8, right - left - 4 * mm):
+        for part in customer_name:
             draw(part, left + 2 * mm, y, 8)
             y -= 4 * mm
         for part in address_lines:

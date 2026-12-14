@@ -129,8 +129,8 @@ def render_delivery_challan(sale, paper=None):
                     y = wrapped(value, left + 18 * mm, y, table_width - 19 * mm, 8) - 1 * mm
             y -= 4 * mm
         else:
-            draw(f'{sale.business.name} · {sale.challan_number} (continued)', left, y, 9)
-            y -= 9 * mm
+            y = wrapped(f'{sale.business.name} · {sale.challan_number} (continued)', left, y, table_width, 9)
+            y -= 5 * mm
         table_header()
 
     new_page()
@@ -139,7 +139,9 @@ def render_delivery_challan(sale, paper=None):
     for index, item in enumerate(rows, 1):
         description = item.product_name + (f' / {item.variant_name}' if item.variant_name else '')
         description_lines = _wrap(description, font, 7.5 if compact else 8, columns[2] - columns[1] - 4 * mm)
-        row_height = max(10 * mm, (len(description_lines) + 1) * 4.2 * mm)
+        quantity_size = 7 if compact else 8
+        quantity_lines = _wrap(f'{item.quantity:g} {item.unit_name}', font, quantity_size, columns[3] - columns[2] - 3 * mm)
+        row_height = max(10 * mm, (max(len(description_lines), len(quantity_lines)) + 1) * 4.2 * mm)
         if y - row_height < margin + footer_space:
             new_page(True)
         top = y
@@ -147,8 +149,8 @@ def render_delivery_challan(sale, paper=None):
         draw(index, (columns[0] + columns[1]) / 2, top - 5 * mm, 8, 'center')
         wrapped(description, columns[1] + 2 * mm, top - 4 * mm,
                 columns[2] - columns[1] - 4 * mm, 7.5 if compact else 8)
-        draw(f'{item.quantity:g} {item.unit_name}', (columns[2] + columns[3]) / 2,
-             top - 5 * mm, 7 if compact else 8, 'center')
+        for offset, part in enumerate(quantity_lines):
+            draw(part, (columns[2] + columns[3]) / 2, top - (5 + offset * 4.2) * mm, quantity_size, 'center')
         draw(_money(item.unit_price, symbol), columns[4] - 2 * mm, top - 5 * mm, 7 if compact else 8, 'right')
         draw(_money(item.line_total, symbol), right - 2 * mm, top - 5 * mm, 7 if compact else 8, 'right')
         grid(top, y)

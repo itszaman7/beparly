@@ -4,8 +4,9 @@ import uuid
 import tempfile
 from datetime import date, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.db import DatabaseError, connection, transaction
 from unittest import skipUnless
 from PIL import Image
@@ -18,6 +19,27 @@ from .barcodes import generated_barcode
 from stockkeeper.models import StockBalance, StockMovement, StockLocation
 from purchases.services import save_draft, complete_purchase
 from accounting.models import Contact
+
+
+class ProductBarcodeDocumentTests(SimpleTestCase):
+    def test_long_barcode_label_keeps_product_variant_unit_and_code_on_every_copy(self):
+        from pypdf import PdfReader
+        from reportlab.lib.units import mm
+        from .labels import LABEL_PAPERS, render_product_labels
+
+        product = SimpleNamespace(name=('Extra long wireless security camera kit with mounting accessories ' * 3).strip()[:180])
+        variant = SimpleNamespace(label=('Professional indoor outdoor model with extended power adapter ' * 3).strip()[:180],
+                                  base_unit='Factory carton with protective lining', retail_price=Decimal('12500'),
+                                  barcode='8901234567890')
+        for paper, dimensions in LABEL_PAPERS.items():
+            with self.subTest(paper=paper):
+                pdf = PdfReader(io.BytesIO(render_product_labels(product, variant, paper=paper, count=2)))
+                self.assertEqual(len(pdf.pages), 2)
+                for page in pdf.pages:
+                    self.assertAlmostEqual(float(page.mediabox.width), dimensions[0] * mm, places=3)
+                    self.assertAlmostEqual(float(page.mediabox.height), dimensions[1] * mm, places=3)
+                    expected = f'{product.name} / {variant.label} {variant.base_unit} · ৳12,500.00 {variant.barcode}'
+                    self.assertEqual(' '.join(page.extract_text().split()), ' '.join(expected.split()))
 
 
 class ProductApiTests(TestCase):

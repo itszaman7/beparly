@@ -67,8 +67,9 @@ def render_quotation(quote, size='a4'):
     left, right = 16 * mm, width - 16 * mm
     y = height - 16 * mm
     meta_x = left + (100 * mm if size == 'a4' else 65 * mm)
-    qty_x, unit_x, total_x = right - 55 * mm, right - 26 * mm, right - 2 * mm
-    description_width = qty_x - left - 16 * mm
+    qty_x, unit_x, total_x = right - 51 * mm, right - 26 * mm, right - 2 * mm
+    quantity_width = 15 * mm
+    description_width = qty_x - left - 15 * mm - quantity_width
     money = lambda value: f'৳{Decimal(value):,.2f}' if quote.business.show_currency_symbol else f'{Decimal(value):,.2f}'
 
     def draw(value, x, baseline, size=9, color=INK, align='left'):
@@ -98,8 +99,10 @@ def render_quotation(quote, size='a4'):
             return
         pdf.showPage()
         y = height - 16 * mm
-        draw(f'{quote.business.name} / {quote.number} - continued', left, y, 8.5)
-        y -= 10 * mm
+        for part in _wrap(f'{quote.business.name} / {quote.number} - continued', font, 8.5, right - left):
+            draw(part, left, y, 8.5)
+            y -= 5 * mm
+        y -= 5 * mm
         if table:
             heading()
 
@@ -159,7 +162,8 @@ def render_quotation(quote, size='a4'):
         name = row.product_name + (f' / {row.variant_name}' if row.variant_name else '')
         name_lines = _wrap(name, font, 8.5, description_width)
         sku_lines = _wrap(f'SKU: {row.sku}', font, 7.5, description_width) if row.sku else []
-        row_height = max(11 * mm, (len(name_lines) + len(sku_lines)) * 5 * mm + 3 * mm)
+        quantity_lines = _wrap(f'{row.quantity:g} {row.unit_name}', font, 7.5, quantity_width)
+        row_height = max(11 * mm, max(len(name_lines) + len(sku_lines), len(quantity_lines)) * 5 * mm + 3 * mm)
         ensure(row_height + 2 * mm, table=True)
         top = y
         draw(str(index), left + 2 * mm, top - 3 * mm, 8, MUTED)
@@ -169,7 +173,8 @@ def render_quotation(quote, size='a4'):
         for part in sku_lines:
             draw(part, left + 12 * mm, y - 2 * mm, 7.5, MUTED)
             y -= 5 * mm
-        draw(f'{row.quantity:g} {row.unit_name}', qty_x, top - 3 * mm, 7.5, INK, 'right')
+        for offset, part in enumerate(quantity_lines):
+            draw(part, qty_x, top - (3 + offset * 5) * mm, 7.5, INK, 'right')
         draw(money(row.unit_price), unit_x, top - 3 * mm, 7.5, INK, 'right')
         draw(money(row.line_total), total_x, top - 3 * mm, 8, INK, 'right')
         y = top - row_height

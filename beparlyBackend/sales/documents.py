@@ -72,7 +72,8 @@ def render_sale_document(sale, kind, paper=None):
         estimated_rows = sum((len(_wrap(line.product_name + (f' / {line.variant_name}' if line.variant_name else ''),
             font, 8, inner_width)) + 2) * 5 for line in sale.lines.all())
         footer_rows = len(_wrap(sale.business.invoice_footer_text, font, 8, inner_width))
-        height = max(140 * mm, min(500 * mm, (95 + estimated_rows + footer_rows * 5) * mm))
+        company_rows = len(_wrap(sale.business.name, font, 12, inner_width))
+        height = max(140 * mm, min(500 * mm, (95 + estimated_rows + footer_rows * 5 + (company_rows - 1) * 6) * mm))
     stream = BytesIO()
     pdf = canvas.Canvas(stream, pagesize=(width, height), pageCompression=1)
     pdf.setTitle(f'{sale.invoice_number} - {"Receipt" if receipt else "Invoice"}')
@@ -117,16 +118,18 @@ def render_sale_document(sale, kind, paper=None):
             return
         pdf.showPage()
         y = height - 16 * mm
-        draw(f'{sale.business.name} / {sale.invoice_number} - continued', left, y, 9)
-        y -= 10 * mm
+        for part in _wrap(f'{sale.business.name} / {sale.invoice_number} - continued', font, 9, right - left):
+            draw(part, left, y, 9)
+            y -= 5 * mm
+        y -= 5 * mm
         if table:
             heading()
 
     def block(value, x, available, size=8.5):
         nonlocal y
         lines = _wrap(value, font, size, available)
-        ensure(len(lines) * 5 * mm)
         for part in lines:
+            ensure(5 * mm)
             draw(part, x, y, size)
             y -= 5 * mm
 
@@ -147,8 +150,9 @@ def render_sale_document(sale, kind, paper=None):
             pass
     if receipt:
         y -= 17 * mm if has_logo else 0
-        draw(sale.business.name, width / 2, y, 12, INK, 'center')
-        y -= 6 * mm
+        for part in _wrap(sale.business.name, font, 12, right - left):
+            draw(part, width / 2, y, 12, INK, 'center')
+            y -= 6 * mm
         for detail in (sale.business.phone, sale.business.address):
             if detail:
                 for part in _wrap(detail, font, 8, right - left):
@@ -206,21 +210,28 @@ def render_sale_document(sale, kind, paper=None):
         quantity = f'{item.quantity:g} {item.unit_name}'
         if receipt:
             lines = _wrap(name, font, 8.5, right - left)
-            ensure((len(lines) + 2) * 5 * mm + (55 * mm if index == len(items) else 0))
+            amount = money(item.line_total)
+            quantity_width = right - left - pdfmetrics.stringWidth(amount, font, 8.5) - 3 * mm
+            quantity_lines = _wrap(f'{quantity} x {money(item.unit_price)}', font, 8, quantity_width)
+            ensure((len(lines) + len(quantity_lines) + 1) * 5 * mm + (55 * mm if index == len(items) else 0))
             for part in lines:
                 draw(part, left, y, 8.5)
                 y -= 4.5 * mm
-            draw(f'{quantity} x {money(item.unit_price)}', left, y, 8, MUTED)
-            draw(money(item.line_total), right, y, 8.5, INK, 'right')
-            y -= 7 * mm
+            draw(amount, right, y, 8.5, INK, 'right')
+            for part in quantity_lines:
+                draw(part, left, y, 8, MUTED)
+                y -= 4.5 * mm
+            y -= 2.5 * mm
         else:
             description_width = desc_edge - qty_edge - 6 * mm
             lines = _wrap(name, font, 8.5, description_width)
             sku_lines = _wrap(f'SKU: {item.sku}', font, 7.5, description_width) if item.sku else []
-            row_height = max(11 * mm, (len(lines) + len(sku_lines)) * 4.5 * mm + 3 * mm)
+            quantity_lines = _wrap(quantity, font, 7.5, qty_edge - left - 4 * mm)
+            row_height = max(11 * mm, max(len(lines) + len(sku_lines), len(quantity_lines)) * 4.5 * mm + 3 * mm)
             ensure(row_height + (75 * mm if index == len(items) else 2 * mm), table=True)
             top = y
-            draw(quantity, (left + qty_edge) / 2, top - 5 * mm, 7.5, INK, 'center')
+            for offset, part in enumerate(quantity_lines):
+                draw(part, (left + qty_edge) / 2, top - (5 + offset * 4.5) * mm, 7.5, INK, 'center')
             for part in lines:
                 draw(part, qty_edge + 3 * mm, y - 4 * mm, 8.5)
                 y -= 4.5 * mm
@@ -283,6 +294,7 @@ def render_sale_document(sale, kind, paper=None):
         rule()
         y -= 8 * mm
         for part in lines:
+            ensure(4.5 * mm)
             draw(part, left if receipt else width / 2, y, 8, MUTED, 'left' if receipt else 'center')
             y -= 4.5 * mm
     pdf.save()

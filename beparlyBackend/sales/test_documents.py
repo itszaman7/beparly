@@ -137,6 +137,24 @@ class SaleDocumentTests(TestCase):
         pdf = render_sale_document(self.sale(count=65), 'invoice')
         self.assertGreater(pdf.count(b'/Type /Page\n'), 1)
 
+    def test_small_documents_keep_long_names_and_units(self):
+        from pypdf import PdfReader
+
+        sale = self.sale(count=1)
+        sale.business.name = 'The Premium Electronics Wholesale and Distribution Company ' * 3
+        sale.customer_name_snapshot = 'Customer With a Long Trading and Incorporated Business Name ' * 3
+        item = sale.lines[0]
+        item.product_name = 'Indoor and Outdoor Security Camera with Extended Warranty ' * 3
+        item.unit_name = 'Protective Shipping Carton with Linings'
+        for kind, paper in (('receipt', '58mm'), ('invoice', 'A5'), ('challan', 'A5'), ('label', None)):
+            with self.subTest(kind=kind):
+                pages = PdfReader(BytesIO(render_sale_document(sale, kind, paper))).pages
+                text = ''.join(''.join(page.extract_text().split()) for page in pages)
+                for name in (sale.business.name, sale.customer_name_snapshot, item.product_name):
+                    self.assertIn(''.join(name.split()), text)
+                if kind != 'label':
+                    self.assertIn(''.join(item.unit_name.split()), text)
+
     def test_sales_label_uses_sale_snapshots_without_delivery_details(self):
         sale = self.sale()
         sale.customer_address_snapshot = {'address': 'Customer lane'}

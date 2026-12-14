@@ -80,6 +80,18 @@ class PurchaseTests(TestCase):
         self.assertFalse(StockMovement.objects.filter(type='purchase').exists())
         self.assertEqual(Decimal(contact_position(self.supplier)['to_pay']), 0)
 
+    def test_purchase_pdf_paginates_long_notes(self):
+        from pypdf import PdfReader
+        from .documents import render_purchase_summary
+
+        purchase = self.draft()
+        purchase.notes = '\n'.join(f'Purchase note line {line:03d}' for line in range(100))
+        pages = PdfReader(BytesIO(render_purchase_summary(purchase))).pages
+        self.assertGreater(len(pages), 1)
+        text = '\n'.join(page.extract_text() for page in pages)
+        for line in purchase.notes.splitlines():
+            self.assertEqual(text.count(line), 1)
+
     def test_draft_details_include_variant_and_batch_for_cart_restore(self):
         self.product.image_key = 'products/example.webp'
         self.product.save(update_fields=['image_key'])

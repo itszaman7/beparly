@@ -19,13 +19,12 @@ def render_purchase_summary(purchase):
     pdf.setTitle(f'{purchase.number} - Internal purchase summary')
     y = height - 19 * mm
 
-    def draw(value, x=left, size=9):
+    def write_line(line, x, size):
         nonlocal y
-        for line in _wrap(value, font, size, right - x):
-            pdf.setFont(font, size)
-            pdf.setFillColor(colors.HexColor('#17231F'))
-            pdf.drawString(x, y, line, shaping=True)
-            y -= (size + 6)
+        pdf.setFont(font, size)
+        pdf.setFillColor(colors.HexColor('#17231F'))
+        pdf.drawString(x, y, line, shaping=True)
+        y -= size + 6
 
     def space(needed=25 * mm):
         nonlocal y
@@ -33,8 +32,13 @@ def render_purchase_summary(purchase):
             return
         pdf.showPage()
         y = height - 18 * mm
-        draw(f'{purchase.number} - Internal purchase summary (continued)', size=9)
+        write_line(f'{purchase.number} - Internal purchase summary (continued)', left, 9)
         y -= 7 * mm
+
+    def draw(value, x=left, size=9):
+        for line in _wrap(value, font, size, right - x):
+            space(18 * mm)
+            write_line(line, x, size)
 
     draw('INTERNAL PURCHASE SUMMARY', size=15)
     draw('Internal business record - not a supplier-issued invoice', size=9)
