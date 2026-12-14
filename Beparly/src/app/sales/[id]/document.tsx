@@ -1,12 +1,13 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams, type Href } from 'expo-router';
 import * as Print from 'expo-print';
-import { createElement, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppText as Text } from '@/components/app-text';
 import { useAuth } from '@/features/auth/auth-context';
 import { shareLocalFile } from '@/features/documents/share-local-file';
 import { getAuthorizedPdf } from '@/features/documents/authorized-pdf';
+import PdfPreview from '@/features/documents/pdf-preview';
 import { api } from '@/services/api';
 
 export default function SaleDocument() {
@@ -24,6 +25,7 @@ export default function SaleDocument() {
   const output = controlled ? canPrint ? 'print' : 'share' : undefined;
   const businessId = session?.account?.business.id;
   const [paper, setPaper] = useState<'A4' | 'A5' | '58mm' | '80mm'>(format === 'receipt' ? '80mm' : 'A4');
+  const paperSelected = useRef(false);
   const revision = session?.account?.permission_revision;
   const documentKey = `${session?.user.id}:${businessId}:${revision}:${id}:${format}:${paper}:${batch ?? ''}:${batchType}`;
   const [loaded, setLoaded] = useState({ key: '', uri: '', offline: false });
@@ -37,7 +39,7 @@ export default function SaleDocument() {
     if (!session || !businessId || batchIds.length || format === 'label' || format === 'summary') return;
     let active = true;
     void api.businessProfile(session.token, businessId).then(({ business }) => {
-      if (active) setPaper(format === 'receipt' ? business.receipt_paper ?? '80mm' : business.invoice_paper ?? 'A4');
+      if (active && !paperSelected.current) setPaper(format === 'receipt' ? business.receipt_paper ?? '80mm' : business.invoice_paper ?? 'A4');
     }).catch(() => {});
     return () => { active = false; };
   }, [session, businessId, batchIds.length, format]);
@@ -131,17 +133,20 @@ export default function SaleDocument() {
   if (!session?.account) return null;
   return <SafeAreaView style={styles.safe}><View style={styles.screen}>
     <View style={styles.header}>
-      <Pressable onPress={() => router.back()}><Text style={styles.back}>‹</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={() => router.canGoBack()
+        ? router.back() : router.replace((batchType === 'purchase' ? '/purchases' : '/sales') as Href)}>
+        <Text style={styles.back}>‹</Text>
+      </Pressable>
       <View><Text style={styles.eyebrow}>{format === 'summary' ? 'INTERNAL PURCHASE SUMMARY' : format === 'invoice' ? 'SALES INVOICE' : format === 'challan' ? 'DELIVERY CHALLAN' : format === 'receipt' ? 'POS RECEIPT' : 'SALES LABEL'}</Text><Text style={styles.title}>{batchIds.length ? `${batchIds.length} printable documents` : 'Printable document'}</Text></View>
     </View>
     {!batchIds.length && (format === 'invoice' || format === 'receipt' || format === 'challan') ? <View style={styles.actions}>
       {(format === 'receipt' ? ['58mm', '80mm'] : ['A4', 'A5']).map(value => <Pressable key={value} accessibilityRole="button"
-        accessibilityState={{ selected: paper === value }} onPress={() => setPaper(value as typeof paper)}
+        accessibilityState={{ selected: paper === value }} onPress={() => { paperSelected.current = true; setPaper(value as typeof paper); }}
         style={[styles.secondary, paper === value && { backgroundColor: '#AEE6D9' }]}><Text style={styles.secondaryText}>{value}</Text></Pressable>)}
     </View> : null}
     {error ? <Text style={styles.error}>{error}</Text> : null}
     {source ? Platform.OS === 'web'
-      ? <View style={styles.preview}>{createElement('iframe', { title: 'Printable document', src: source, style: { width: '100%', height: '100%', border: 0 } })}</View>
+      ? <View style={styles.preview}><PdfPreview key={source} source={source} /></View>
       : <View style={styles.ready}><Text style={styles.readyTitle}>PDF ready</Text><Text style={styles.muted}>Share or print the finalized {format}.</Text></View>
       : !error ? <Text style={styles.muted}>Generating document…</Text> : null}
     {source && loaded.offline ? <Text style={styles.muted}>Saved copy. Reconnect to share or check for updates.</Text> : null}
@@ -160,7 +165,7 @@ const styles = StyleSheet.create({
   back: { fontSize: 35, color: '#15211F' },
   eyebrow: { color: '#006D64', fontSize: 10, fontWeight: '800' },
   title: { color: '#15211F', fontSize: 22, fontWeight: '800' },
-  preview: { flex: 1, minHeight: 500, backgroundColor: 'white', borderRadius: 12, overflow: 'hidden' },
+  preview: { flex: 1, minHeight: 160, backgroundColor: 'white', borderRadius: 12, overflow: 'hidden' },
   ready: { flex: 1, minHeight: 300, alignItems: 'center', justifyContent: 'center', backgroundColor: 'white', borderRadius: 12, padding: 20 },
   readyTitle: { color: '#15211F', fontSize: 18, fontWeight: '800' },
   muted: { color: '#52635E' },

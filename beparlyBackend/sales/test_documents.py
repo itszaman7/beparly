@@ -149,6 +149,21 @@ class SaleDocumentTests(TestCase):
         pdf = render_sale_document(self.sale(count=65), 'invoice')
         self.assertGreater(pdf.count(b'/Type /Page\n'), 1)
 
+    def test_a5_invoice_keeps_single_item_and_totals_on_one_page(self):
+        from pypdf import PdfReader
+
+        sale = self.sale(count=1)
+        sale.business.name = 'IRAN COMMUNICATION BD'
+        sale.business.address = 'Eastern Plaza Market (2nd Floor), Shop No. 16'
+        sale.lines[0].product_name = 'iPhone 17 Pro Premium Soft Silicone Rubber Case with Camera Protection and Extended Warranty'
+        sale.delivery_address = {'address': '15 Central Road, Dhaka'}
+        pages = PdfReader(BytesIO(render_sale_document(sale, 'invoice', 'A5'))).pages
+        self.assertEqual(len(pages), 1)
+        text = pages[0].extract_text()
+        self.assertIn('iPhone 17 Pro', text)
+        self.assertIn('Grand total', text)
+        self.assertIn('Due amount', text)
+
     def test_small_documents_keep_long_names_and_units(self):
         from pypdf import PdfReader
 
