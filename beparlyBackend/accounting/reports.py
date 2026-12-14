@@ -7,6 +7,7 @@ from .models import JournalLine
 from .views import owner, parse_date
 from .services import AccountingError
 from .formatting import decimal_text
+from .report_account_codes import display_account_code
 from .report_documents import report_response
 from accounts.views import error
 from stockkeeper.services import business_today
@@ -88,6 +89,7 @@ def financial_summary(request, business_id, export_format=None, *, raw=False):
         account_id = line['account_id']
         if account_id not in group:
             group[account_id] = {'id': line['account__code'], 'name': line['account__name'],
+                                 'display_code': display_account_code(line['account__code'], account_id),
                                  'type': field, 'amount': ZERO}
         group[account_id]['amount'] += value
 
@@ -103,7 +105,7 @@ def financial_summary(request, business_id, export_format=None, *, raw=False):
         'rows': rows, 'totals': serialized(totals), 'profit_metrics': {'net_sales': decimal_text(sales_income),
             'other_income': decimal_text(totals['income'] - sales_income),
             'gross_profit': decimal_text(sales_income - totals['product_cost'])},
-        'breakdown': {key: [dict(id=item['id'], name=item['name'], type=item['type'],
+        'breakdown': {key: [dict(id=item['id'], display_code=item['display_code'], name=item['name'], type=item['type'],
                                 amount=decimal_text(item['amount'])) for item in sorted(group.values(), key=lambda row: (row['name'], row['id']))]
                       for key, group in breakdown.items()},
     }, export_format, raw=raw)

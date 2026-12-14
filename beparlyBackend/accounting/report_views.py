@@ -15,6 +15,7 @@ from stockkeeper.models import CostLayer, StockBalance, StockLocation, StockMove
 from stockkeeper.services import business_today
 from .models import JournalEntry, JournalLine, LedgerAccount
 from .reports import financial_summary
+from .report_account_codes import display_account_code, find_display_account
 from .report_documents import ReportPage, report_response
 from .sale_reports import add_sale_previews_to_entries, add_sale_previews_to_movements
 from .services import AccountingError
@@ -95,6 +96,7 @@ def account_sums(business, cutoff):
              .annotate(debit=Sum('debit'), credit=Sum('credit'))
              .order_by('account__code'))
     return [{'id': row['account__code'], 'name': row['account__name'],
+             'display_code': display_account_code(row['account__code'], row['account_id']),
              'type': row['account__type'], 'debit': row['debit'] or ZERO,
              'credit': row['credit'] or ZERO} for row in lines]
 
@@ -107,7 +109,7 @@ def statement(request, business, name, cutoff, start, window):
         result = []
         for row in rows:
             net = row['debit'] - row['credit']
-            result.append({'id': row['id'], 'name': row['name'], 'type': row['type'],
+            result.append({'id': row['id'], 'display_code': row['display_code'], 'name': row['name'], 'type': row['type'],
                            'debit': decimal_text(max(net, ZERO)), 'credit': decimal_text(max(-net, ZERO))})
         selected = window.select(result)
         return {'as_of': cutoff.isoformat(), **window.result(window.visible(selected), selected),
@@ -121,7 +123,8 @@ def statement(request, business, name, cutoff, start, window):
             net = row['debit'] - row['credit']
             if row['type'] in groups:
                 value = net if row['type'] == 'asset' else -net
-                groups[row['type']].append({'id': row['id'], 'name': row['name'], 'amount': decimal_text(value)})
+                groups[row['type']].append({'id': row['id'], 'display_code': row['display_code'],
+                                            'name': row['name'], 'amount': decimal_text(value)})
             elif row['type'] == 'income':
                 earnings -= net
             else:
@@ -151,7 +154,8 @@ def statement(request, business, name, cutoff, start, window):
         data.update(window.result(window.visible(selected), selected))
         return data
     account_code = request.GET.get('account_code', '')
-    account = LedgerAccount.objects.filter(business=business, code=account_code).first()
+    accounts = LedgerAccount.objects.filter(business=business)
+    account = accounts.filter(code=account_code).first() or find_display_account(accounts, account_code)
     if not account:
         raise AccountingError('Choose an account in this business.')
     normal_credit = account.type in ('liability', 'equity', 'income')
@@ -179,7 +183,8 @@ def statement(request, business, name, cutoff, start, window):
     entry_references(detail, [line.entry for line in visible], business)
     closing = opening_raw + ((period_credit - period_debit) if normal_credit else (period_debit - period_credit))
     return {'as_of': cutoff.isoformat(), 'start_date': start.isoformat() if start else None,
-            'account': {'id': account.code, 'name': account.name, 'type': account.type},
+            'account': {'id': account.code, 'name': account.name, 'type': account.type,
+                        'display_code': display_account_code(account.code, account.pk)},
             'opening_balance': decimal_text(opening_raw), 'total_debit': decimal_text(period_debit),
             'total_credit': decimal_text(period_credit), 'closing_balance': decimal_text(closing),
             **window.result(detail, selected),
@@ -376,7 +381,12 @@ def ledger_accounts(request, business_id):
     search = request.GET.get('q', '').strip()[:120]
     accounts = LedgerAccount.objects.filter(business=member.business)
     if search:
-        accounts = accounts.filter(Q(code__icontains=search) | Q(name__icontains=search))
-    matches = accounts.order_by('name', 'code').values('code', 'name', 'type')[:26]
-    rows = list(matches)
+        display_match = find_display_account(accounts, search)
+        matches = Q(code__icontains=search) | Q(name__icontains=search)
+        if display_match:
+            matches |= Q(pk=display_match.pk)
+        accounts = accounts.filter(matches)
+    rows = [{'code': account.code, 'name': account.name, 'type': account.type,
+             'display_code': display_account_code(account.code, account.pk)}
+            for account in accounts.order_by('name', 'code')[:26]]
     return JsonResponse({'accounts': rows[:25], 'more': len(rows) > 25})

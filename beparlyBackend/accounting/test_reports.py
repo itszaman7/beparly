@@ -12,7 +12,7 @@ from django.core.files.base import ContentFile
 from django.test import TestCase, override_settings
 
 from accounts.models import AuthSession, Business, BusinessMember, User
-from .models import MoneyAccount
+from .models import LedgerAccount, MoneyAccount
 from .report_documents import LAYOUTS
 from .report_renderers import MIME_TYPES
 from .services import cr, dr, ledger, post, setup_business
@@ -149,6 +149,53 @@ class FinancialSummaryTests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(Decimal(response.json()['total']), Decimal('20'))
 
+    def test_generated_account_codes_are_readable_in_financial_reports(self):
+        receivable = LedgerAccount.objects.create(business=self.business, type='asset', name='Customer Receivable',
+                                                  code=f'AR-{uuid4().hex}')
+        income = LedgerAccount.objects.create(business=self.business, type='income', name='Store Sales',
+                                              code=f'INCOME-{uuid4().hex[:16]}')
+        ar_code, income_code = f'AR-{receivable.pk}', f'INC-{income.pk}'
+        post(self.business, 'sale', 'short-account-code', 'Credit sale', [dr(receivable, 120), cr(income, 120)],
+             event_date=date(2026, 1, 10))
+        prefix = f'/api/v1/businesses/{self.business.pk}/reports/'
+        for name, query, expected in (
+            ('trial-balance', 'as_of=2026-01-31', {ar_code, income_code}),
+            ('balance-sheet', 'as_of=2026-01-31', {ar_code}),
+            ('profit-loss', 'start_date=2026-01-01&end_date=2026-01-31', {income_code}),
+        ):
+            with self.subTest(report=name):
+                path = f'{prefix}{name}/'
+                preview = self.client.get(path + f'?{query}&view=document', **self.headers).json()
+                column_index = next(index for index, col in enumerate(preview['document']['columns'])
+                                    if col['key'] == 'display_code')
+                self.assertEqual({record['values'][column_index] for record in preview['document']['records']}, expected)
+                if name == 'trial-balance':
+                    self.assertEqual(preview['total_debit'], preview['total_credit'])
+                    self.assertEqual({row['id'] for row in preview['rows']}, {receivable.code, income.code})
+                    pdf = self.client.get(path + f'export/?{query}&format=pdf', **self.headers)
+                    text = PdfReader(BytesIO(pdf.content)).pages[0].extract_text()
+                    self.assertIn(ar_code, text)
+                    self.assertIn(income_code, text)
+                    self.assertNotIn(receivable.code, text)
+                    workbook = self.client.get(path + f'export/?{query}&format=xlsx', **self.headers)
+                    cells = [cell for row in load_workbook(BytesIO(workbook.content)).active.values for cell in row]
+                    self.assertIn(ar_code, cells)
+                    self.assertIn(income_code, cells)
+                    self.assertNotIn(income.code, cells)
+
+        ledger_path = f'{prefix}general-ledger/?as_of=2026-01-31&view=document&account_code='
+        original = self.client.get(ledger_path + receivable.code, **self.headers).json()
+        readable = self.client.get(ledger_path + ar_code, **self.headers).json()
+        self.assertEqual(readable, original)
+        self.assertIn(['Account', f'{ar_code} · {receivable.name}'], readable['document']['filters'])
+
+        picker = self.client.get(f'{prefix}ledger-accounts/?q={ar_code.lower()}', **self.headers).json()
+        self.assertEqual([(row['code'], row['display_code']) for row in picker['accounts']], [(receivable.code, ar_code)])
+        other = Business.objects.create(name='Another business')
+        outside = LedgerAccount.objects.create(business=other, type='asset', name='Other Receivable',
+                                               code=f'AR-{uuid4().hex}')
+        self.assertEqual(self.client.get(ledger_path + f'AR-{outside.pk}', **self.headers).status_code, 400)
+
     def test_general_ledger_pages_keep_full_totals_and_running_balance(self):
         ar = ledger(self.business, 'AR')
         sales = ledger(self.business, 'SALES')
@@ -230,7 +277,9 @@ class FinancialSummaryTests(TestCase):
     })
     def test_company_logo_issue_date_and_pdf_print_palette(self):
         original = BytesIO()
-        Image.new('RGB', (96, 40), '#0B9343').save(original, format='PNG')
+        padded = Image.new('RGBA', (320, 240), (255, 255, 255, 0))
+        padded.paste('#0B9343', (112, 100, 208, 140))
+        padded.save(original, format='PNG')
         self.business.logo.save('company-logo.png', ContentFile(original.getvalue()))
         cutoff = '2026-01-31'
         issue_date = business_today(self.business).isoformat()
@@ -240,14 +289,17 @@ class FinancialSummaryTests(TestCase):
         self.assertEqual(preview['issued_on'], issue_date)
         self.assertTrue(preview['logo'].startswith('data:image/png;base64,'))
         with Image.open(BytesIO(b64decode(preview['logo'].split(',', 1)[1]))) as logo:
-            self.assertEqual(logo.convert('RGB').getpixel((0, 0)), (11, 147, 67))
+            self.assertEqual(logo.size, (100, 44))
+            self.assertEqual(logo.convert('RGB').getpixel((50, 22)), (11, 147, 67))
 
         response = self.client.get(f'{root}export/?as_of={cutoff}&format=pdf', **self.headers)
         self.assertEqual(response.status_code, 200)
         pdf = PdfReader(BytesIO(response.content))
         self.assertIn(f'Issue date: {issue_date}', pdf.pages[0].extract_text())
         self.assertEqual(len(pdf.pages[0].images), 1)
-        self.assertEqual(len(set(pdf.pages[0].images[0].image.convert('RGB').getpixel((0, 0)))), 1)
+        printed_logo = pdf.pages[0].images[0].image.convert('RGB')
+        self.assertEqual(printed_logo.size, (100, 44))
+        self.assertEqual(len(set(printed_logo.getpixel((50, 22)))), 1)
         print_colors = [channels for channels, operator in pdf.pages[0].get_contents().operations
                         if operator in (b'rg', b'RG')]
         self.assertTrue(print_colors)
@@ -261,7 +313,8 @@ class FinancialSummaryTests(TestCase):
         self.assertEqual(workbook.active['A5'].value, f'Issue date: {issue_date}')
         with ZipFile(BytesIO(response.content)) as archive:
             with Image.open(BytesIO(archive.read('xl/media/image1.png'))) as logo:
-                self.assertEqual(logo.convert('RGB').getpixel((0, 0)), (11, 147, 67))
+                self.assertEqual(logo.size, (100, 44))
+                self.assertEqual(logo.convert('RGB').getpixel((50, 22)), (11, 147, 67))
 
     def test_report_download_validates_access_and_unavailable_stock(self):
         prefix = f'/api/v1/businesses/{self.business.pk}/reports/'

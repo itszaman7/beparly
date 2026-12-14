@@ -68,19 +68,23 @@ def render_pdf(document, *, logo=None):
         return Paragraph(escape(str(value)).replace('\n', '<br/>'), appearance)
 
     identity = [paragraph(document['business'], style('Report business', 11)),
-                paragraph(document['title'], style('Report title', 21)),
-                paragraph(document['period'], style('Report period', 10, PRINT_MUTED))]
-    for label, value in context_rows(document):
-        identity.append(paragraph(f'{label}: {value}', style('Report metadata', 8, PRINT_MUTED)))
+                Spacer(1, 3), paragraph(document['title'], style('Report title', 21))]
     if logo:
-        mark = PdfImage(BytesIO(logo), width=96, height=44, kind='proportional', hAlign='LEFT')
-        masthead = Table([[mark, identity]], colWidths=(108, doc.width - 108))
-        masthead.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        mark = PdfImage(BytesIO(logo), width=86, height=45, kind='proportional', hAlign='LEFT')
+        logo_column = mark.drawWidth + 14
+        masthead = Table([[mark, identity]], colWidths=(logo_column, doc.width - 12 - logo_column))
+        masthead.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
                                       ('LEFTPADDING', (0, 0), (-1, -1), 0),
-                                      ('RIGHTPADDING', (0, 0), (-1, -1), 0)]))
+                                      ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+                                      ('TOPPADDING', (0, 0), (-1, -1), 0),
+                                      ('BOTTOMPADDING', (0, 0), (-1, -1), 0)]))
         story = [masthead]
     else:
         story = identity
+    story.extend([Spacer(1, 9), paragraph(document['period'], style('Report period', 10, PRINT_MUTED))])
+    metadata = style('Report metadata', 8, PRINT_MUTED)
+    for label, value in context_rows(document):
+        story.append(paragraph(f'{label}: {value}', metadata))
     for notice in document['notices']:
         story.extend([Spacer(1, 6), paragraph(notice, style('Report notice', 9))])
     if document['summary']:

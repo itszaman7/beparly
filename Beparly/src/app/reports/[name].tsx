@@ -155,7 +155,7 @@ function ReportDetailScreen({ name, account_code: initialAccount, start_date: in
       </View>}
       <Text style={styles.muted}>{balance ? `As of ${end}` : `${start} to ${end} · inclusive`}</Text>
       {name === 'general-ledger' && session?.token && businessId && <ReportAccountPicker token={session.token}
-        businessId={businessId} code={accountCode} accountName={data?.account?.name}
+        businessId={businessId} code={accountCode} displayCode={data?.account?.display_code} accountName={data?.account?.name}
         onSelect={(code) => { setAccountCode(code); setPage(1); }} />}
       {item.group === 'Inventory' && <ScrollView horizontal contentContainerStyle={styles.locations}><Pressable onPress={() => { setLocationId(null); setPage(1); }} style={[styles.choice, !locationId && styles.chosen]}><Text style={styles.choiceText}>All locations</Text></Pressable>{locations.map((location) => <Pressable key={location.id} onPress={() => { setLocationId(location.id); setPage(1); }} style={[styles.choice, locationId === location.id && styles.chosen]}><Text style={styles.choiceText}>{location.name}</Text></Pressable>)}</ScrollView>}
     </View>

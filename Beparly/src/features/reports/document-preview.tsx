@@ -53,10 +53,12 @@ export function ReportDocumentPreview({ document: report, downloads, recordLimit
         <View style={styles.identity}>
           <Text style={styles.business}>{report.business}</Text>
           <Text accessibilityRole="header" style={styles.title}>{report.title}</Text>
-          <Text style={styles.meta}>{report.period}{report.currency ? ` · ${report.currency}` : ''}</Text>
-          {!!report.issued_on && <Text style={styles.meta}>Issue date · {report.issued_on}</Text>}
-          {report.filters.map(([label, value]) => <Text key={label} style={styles.meta}>{label} · {value}</Text>)}
         </View>
+      </View>
+      <View style={styles.metadata}>
+        <Text style={styles.meta}>{report.period}{report.currency ? ` · ${report.currency}` : ''}</Text>
+        {!!report.issued_on && <Text style={styles.meta}>Issue date · {report.issued_on}</Text>}
+        {report.filters.map(([label, value]) => <Text key={label} style={styles.meta}>{label} · {value}</Text>)}
       </View>
       {downloads}
     </View>
@@ -111,9 +113,10 @@ export function ReportDocumentPreview({ document: report, downloads, recordLimit
 const styles = StyleSheet.create({
   paper: { minWidth: 0, backgroundColor: '#FFFFFF', borderRadius: 14, borderWidth: 1, borderColor: '#DCE6E2', overflow: 'hidden', padding: 16, gap: 14 },
   masthead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12, borderBottomWidth: 1, borderBottomColor: '#DCE6E2', paddingBottom: 15 },
-  brand: { flexGrow: 1, flexShrink: 1, flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
-  logo: { width: 90, height: 48 },
-  identity: { flexGrow: 1, flexShrink: 1, gap: 4 },
+  brand: { width: '100%', flexDirection: 'row', alignItems: 'center', gap: 12 },
+  logo: { width: 86, height: 48 },
+  identity: { flex: 1, minWidth: 0, gap: 4 },
+  metadata: { flexGrow: 1, flexShrink: 1 },
   business: { color: '#006D64', fontSize: 13, fontWeight: '800' },
   title: { color: '#15211F', fontSize: 23, fontWeight: '800' },
   meta: { color: '#52635E', fontSize: 12, lineHeight: 18 },

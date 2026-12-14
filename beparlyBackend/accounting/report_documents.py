@@ -7,7 +7,7 @@ import re
 
 from django.db.models.fields.files import ImageFieldFile
 from django.http import HttpResponse, JsonResponse
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
 
 from accounts.views import error
 from stockkeeper.services import business_today
@@ -19,11 +19,20 @@ def report_logo(logo, *, monochrome=False):
         return None
     try:
         with logo.open('rb') as source, Image.open(source) as image:
-            image.thumbnail((320, 144))
             foreground = image.convert('RGBA')
+            white = Image.new('RGBA', foreground.size, 'white')
+            flattened = Image.alpha_composite(white, foreground).convert('RGB')
+            difference = ImageChops.difference(flattened, white.convert('RGB'))
+            bounds = difference.point(lambda channel: 255 if channel > 12 else 0).getbbox() or difference.getbbox()
+            if bounds:
+                left, top, right, bottom = bounds
+                bounds = (max(0, left - 2), max(0, top - 2),
+                          min(foreground.width, right + 2), min(foreground.height, bottom + 2))
+                foreground = foreground.crop(bounds)
+                flattened = flattened.crop(bounds)
             if monochrome:
-                background = Image.new('RGBA', foreground.size, 'white')
-                foreground = ImageOps.grayscale(Image.alpha_composite(background, foreground))
+                foreground = ImageOps.grayscale(flattened)
+            foreground.thumbnail((320, 180))
             output = BytesIO()
             foreground.save(output, format='PNG', optimize=True)
             return output.getvalue()
@@ -87,7 +96,7 @@ def dated(key='date', label='Posting date'):
     return column(key, label, 'date')
 
 
-ACCOUNT = (column('id', 'Account code'), column('name', 'Account name'))
+ACCOUNT = (column('display_code', 'Account code'), column('name', 'Account name'))
 ITEM = (column('name', 'Product'), column('variant', 'Variant'))
 LOCATION = column('location', 'Location')
 SOURCE = column('document_reference', 'Document / reference')
@@ -210,7 +219,7 @@ def build_document(business, name, data):
     if data.get('account'):
         account = data['account']
         side = 'credit' if account['type'] in ('liability', 'equity', 'income') else 'debit'
-        filters.extend([['Account', f"{account['id']} · {account['name']}"], ['Normal balance', side.capitalize()]])
+        filters.extend([['Account', f"{account['display_code']} · {account['name']}"], ['Normal balance', side.capitalize()]])
     if name == 'financial-summary':
         filters.append(['Grouping', {'day': 'Daily', 'month': 'Monthly', 'year': 'Yearly'}[data['group_by']]])
     notices = []
@@ -264,6 +273,6 @@ def report_response(request, business, name, data, export_format=None, *, raw=Fa
     date_key = data.get('as_of') or data['end_date']
     if data.get('start_date') and data['start_date'] != date_key:
         date_key = f"{data['start_date']}-to-{date_key}"
-    reference = re.sub(r'[^a-zA-Z0-9_-]+', '-', (data.get('account') or {}).get('id', '')).strip('-')
+    reference = re.sub(r'[^a-zA-Z0-9_-]+', '-', (data.get('account') or {}).get('display_code', '')).strip('-')
     filename = '-'.join(part for part in (name, reference, date_key) if part)
     return ReportDownload(document, f'{filename}.{export_format}', export_format, business.logo)
