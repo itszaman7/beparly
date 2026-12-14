@@ -17,6 +17,7 @@ from rest_framework.views import APIView
 from accounts.team_policy import CATALOG_PERMISSIONS, STOCK_RECEIVE, allows, allows_stock, uses_legacy_access
 from accounts.views import current_member, current_session, error
 from accounts.models import BusinessMember
+from accounting.formatting import decimal_text
 
 from .models import CatalogCommand, Category, Product, ProductAttribute, ProductAttributeValue, ProductVariant, ProductUnit, StockBatch
 from .serializers import CategorySerializer, ProductListSerializer, ProductSerializer, ProductVariantSerializer, ProductUnitSerializer, StockBatchSerializer
@@ -82,7 +83,7 @@ class BarcodeLookupView(APIView):
         available = balances.aggregate(total=Sum('quantity'))['total'] or 0
         return catalog_response(request, business_id, {'target': {
             'product_id': str(variant.product_id), 'variant_id': str(variant.pk),
-            'product_type': variant.product.product_type, 'sellable_stock': str(available),
+            'product_type': variant.product.product_type, 'sellable_stock': decimal_text(available),
             'product_name': variant.product.name, 'variant_name': variant.label,
             'sku': variant.sku, 'barcode': code,
             'base_unit': variant.base_unit, 'unit_id': str(unit.pk) if unit else None,

@@ -47,6 +47,7 @@ def _payment_status(sale):
 
 
 def _restore_sellable(business, sold, location, portions, cost, actor, reference_id, evidence):
+    location = validate_location(business.pk, location.pk)
     balance, _ = StockBalance.objects.select_for_update().get_or_create(
         business=business, product=sold.product, variant=sold.variant,
         location=location, batch=sold.batch, defaults={'quantity': Decimal('0')})

@@ -11,7 +11,7 @@ from accounting.models import Contact, DueDateChange, IncomeCategory, MoneyAccou
 from accounting.due_views import effective_date
 from accounts.models import AuthSession
 from datetime import date, timedelta
-from accounting.services import balance, contact_position, create_financial_category, setup_business
+from accounting.services import balance, contact_position, create_financial_category, setup_business, setup_shop_cash
 from accounts.models import Business, BusinessMember, User
 from products.models import Product, ProductUnit
 from stockkeeper.models import StockBalance, StockLocation, StockMovement
@@ -44,6 +44,24 @@ class SalePostingTests(TestCase):
             'lines': [{'product_id': str(self.product.pk), 'quantity': '2'}]}
         data.update(changes)
         return data
+
+    def test_checkout_options_expose_shop_cash_and_sale_credits_that_ledger(self):
+        branch = StockLocation.objects.create(business=self.business, name='Branch', address='Branch Road')
+        branch_cash = setup_shop_cash(branch)
+        receive(self.product, branch, Decimal('5'), Decimal('4'), self.owner, uuid.uuid4())
+        base = f'/api/v1/businesses/{self.business.pk}/sales/'
+        headers = {'HTTP_AUTHORIZATION': f'Bearer {AuthSession.issue(self.owner)}'}
+        response = self.client.get(base + 'options/', **headers)
+        self.assertEqual(response.status_code, 200, response.content)
+        options = {row['id']: row for row in response.json()['accounts']}
+        self.assertEqual(options[str(self.cash.pk)]['shop_id'], self.location.pk)
+        self.assertEqual(options[str(branch_cash.pk)]['shop_id'], branch.pk)
+
+        posted = self.client.post(base, self.payload(location_id=branch.pk, account_id=str(branch_cash.pk)),
+                                  content_type='application/json', HTTP_X_COMMAND_ID=str(uuid.uuid4()), **headers)
+        self.assertEqual(posted.status_code, 201, posted.content)
+        self.assertEqual(balance(branch_cash.ledger_account), Decimal('20'))
+        self.assertEqual(balance(self.cash.ledger_account), 0)
 
     def test_checkout_role_separates_payment_from_discount(self):
         from accounts.models import AuthSession, TeamRole

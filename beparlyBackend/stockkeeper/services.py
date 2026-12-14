@@ -109,6 +109,7 @@ def receive(product, location, quantity, unit_cost, actor, reference_id, movemen
         raise StockError('Cost cannot be negative.')
     from accounting.services import ensure_inventory_cutoff
     ensure_inventory_cutoff(product.business)
+    location = validate_location(product.business_id, location.pk)
     balance, _ = StockBalance.objects.select_for_update().get_or_create(
         business_id=product.business_id, product=product, variant=variant, location=location, batch=batch,
         defaults={'quantity': Decimal('0')})
@@ -235,6 +236,8 @@ def post_transfer(product, source, destination, quantity, actor, command_id, bat
         prior = StockCommand.objects.filter(business_id=product.business_id, command_id=command_id).first()
         if prior:
             return prior.result
+        source = validate_location(product.business_id, source.pk)
+        destination = validate_location(product.business_id, destination.pk)
         variant = variant or resolve_variant(product)
         validate_batch(variant, batch)
         base, factor, unit_name = normalize_quantity(variant, quantity, unit_id)

@@ -213,6 +213,7 @@ def sales_options(request, business_id):
         categories = [] if collection or refund else IncomeCategory.objects.filter(business=member.business).order_by('name')
         return JsonResponse({'accounts': [{'id': str(item.pk), 'name': item.name, 'kind': item.kind,
             'masked_reference': item.masked_reference, 'is_default': item.is_default, 'is_active': item.is_active,
+            'shop_id': item.shop_id,
             **({'balance': str(balance(item.ledger_account))} if allows(member, MONEY_BALANCES) or uses_legacy_access(member) else {}),
             'created_at': item.created_at.isoformat()} for item in accounts],
             'contacts': [{'id': str(item.pk), 'name': item.name, 'phone': item.phone, 'customer_type': item.customer_type, 'is_customer': True, 'is_supplier': item.is_supplier,

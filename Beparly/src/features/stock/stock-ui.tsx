@@ -259,8 +259,8 @@ export function LocationDetailsScreen() {
         </View>
         {!location.is_default && confirmDeactivate && <View style={styles.card}>
           <Text style={styles.muted}>{location.type === 'shop'
-            ? `Deactivate ${location.name}? Clear its cash balance first. The cash account will close and its history will remain available.`
-            : `Deactivate ${location.name}? Its location record will remain available.`}</Text>
+            ? `Deactivate ${location.name}? Transfer remaining stock to an active shop or warehouse and clear the cash balance first. The cash account will close and its history will remain available.`
+            : `Deactivate ${location.name}? Transfer remaining stock to an active shop or warehouse first.`}</Text>
           <View style={styles.detailActionGrid}>
             <DetailAction label={busy ? 'Updating…' : 'Confirm'} icon="deactivate" tone="danger" disabled={busy} onPress={() => void change('active')} />
             <DetailAction label="Cancel" icon="close" onPress={() => setConfirmDeactivate(false)} />

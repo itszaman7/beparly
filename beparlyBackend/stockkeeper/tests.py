@@ -12,7 +12,7 @@ from accounting.services import balance, money_operation, setup_business
 
 from .models import StockLocation
 from .models import StockBalance, StockMovement
-from .services import StockError, receive, post_waste
+from .services import StockError, receive, post_transfer, post_waste
 from products.models import Product, StockBatch
 from django.test import TransactionTestCase
 from django.db import close_old_connections, transaction
@@ -248,6 +248,36 @@ class LocationApiTests(TestCase):
         self.assertEqual(self.request('post', self.list_path, self.owner_token,
                                       {'name': 'New', 'type': 'invalid'}).status_code, 400)
         self.assertEqual(StockLocation.objects.filter(business=self.business).count(), 1)
+
+    def test_location_cannot_close_until_physical_stock_has_been_transferred(self):
+        created = self.request('post', self.list_path, self.owner_token, {
+            'name': 'Branch Shop', 'type': 'shop', 'address': 'Market Road',
+        })
+        self.assertEqual(created.status_code, 201, created.content)
+        shop = StockLocation.objects.get(pk=created.json()['location']['id'])
+        warehouse = StockLocation.objects.create(business=self.business, name='Warehouse', type=StockLocation.WAREHOUSE)
+        product = Product.objects.create(business=self.business, name='Soap', sku='CLOSE-SHOP-SOAP')
+        receive(product, shop, Decimal('7'), Decimal('4'), self.owner, uuid.uuid4())
+        detail = f'{self.list_path}{shop.pk}/'
+
+        blocked = self.request('patch', detail, self.owner_token, {'is_active': False})
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(blocked.json()['error']['code'], 'location_has_stock')
+        self.assertTrue(StockLocation.objects.get(pk=shop.pk).is_active)
+        self.assertTrue(MoneyAccount.objects.get(shop=shop).is_active)
+
+        transfer = self.request('post', f'/api/v1/businesses/{self.business.pk}/stock/transfers/',
+            self.owner_token, {'product_id': str(product.pk), 'location_id': shop.pk,
+                               'destination_id': warehouse.pk, 'quantity': '7'}, uuid.uuid4())
+        self.assertEqual(transfer.status_code, 201, transfer.content)
+        closed = self.request('patch', detail, self.owner_token, {'is_active': False})
+        self.assertEqual(closed.status_code, 200, closed.content)
+        self.assertFalse(closed.json()['location']['is_active'])
+        self.assertFalse(MoneyAccount.objects.get(shop=shop).is_active)
+        self.assertEqual(StockBalance.objects.get(location=warehouse, product=product).quantity, 7)
+        with self.assertRaisesMessage(StockError, 'Choose an active stock location.'):
+            post_transfer(product, warehouse, shop, Decimal('1'), self.owner, uuid.uuid4())
+        self.assertEqual(StockBalance.objects.get(location=warehouse, product=product).quantity, 7)
 
     def test_employee_permission_and_cross_business_detail_access(self):
         self.assertTrue(self.request('get', self.list_path, self.staff_token).json()['can_manage_locations'])

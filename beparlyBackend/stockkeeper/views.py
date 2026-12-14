@@ -163,6 +163,10 @@ def location_detail(request, business_id, location_id):
                 return error('default_location', 'The default location must stay active.', 409)
             if (fields.get('is_active') is False or fields.get('type') == StockLocation.WAREHOUSE) and location.assigned_members.exists():
                 return error('assigned_shop', 'Reassign the employees at this shop before changing it.', 409)
+            if fields.get('is_active') is False and StockBalance.objects.filter(
+                business_id=business_id, location=location, quantity__gt=0,
+            ).exists():
+                return error('location_has_stock', 'Transfer the remaining stock to an active shop or warehouse before deactivating this location.', 409)
             before = snapshot(location, LOCATION_FIELDS)
             for key, value in fields.items():
                 setattr(location, key, value)

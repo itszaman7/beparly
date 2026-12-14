@@ -1,6 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { canonicalPayload, isUnresolved } from './checkout-command.ts';
+import { checkoutAccounts } from './checkout-accounts.ts';
+
+test('checkout shows only the selected shop cash and preserves an explicit wallet choice', () => {
+  const accounts = [
+    { id: 'main-cash', kind: 'cash', shop_id: 1, is_active: true, is_default: true },
+    { id: 'general-cash', kind: 'cash', is_active: true },
+    { id: 'branch-cash', kind: 'cash', shop_id: 2, is_active: true },
+    { id: 'wallet', kind: 'wallet', is_active: true },
+    { id: 'closed-bank', kind: 'bank', is_active: false },
+  ];
+  const branch = checkoutAccounts(accounts, 2, 'main-cash');
+  assert.deepEqual(branch.available.map(({ id }) => id), ['branch-cash', 'wallet']);
+  assert.equal(branch.selected.id, 'branch-cash');
+  assert.equal(checkoutAccounts(accounts, 2, 'wallet').selected.id, 'wallet');
+  assert.equal(checkoutAccounts(accounts, 1, 'branch-cash').selected.id, 'main-cash');
+  assert.equal(checkoutAccounts(accounts, 3).selected, undefined);
+});
 
 test('checkout fingerprint is stable across key order and changes with financial payload', () => {
   const first = { location_id: 2, lines: [{ product_id: 'p1', quantity: '2', unit_id: 'carton' }], paid: '20.00' };

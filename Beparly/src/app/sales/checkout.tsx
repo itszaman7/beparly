@@ -12,6 +12,7 @@ import { BarcodeScanner } from '@/features/sales/barcode-scanner';
 import { palette, spacing } from '@/constants/design-system';
 import { useAuth } from '@/features/auth/auth-context';
 import { CheckoutCommand, CheckoutPayload, isUnresolved } from '@/features/sales/checkout-command';
+import { checkoutAccounts } from '@/features/sales/checkout-accounts';
 import { commandHash, preparedCommand } from '@/features/sales/checkout-command-factory';
 import { loadCheckoutCommand, prepareCheckoutCommand, saveCheckoutCommand } from '@/features/sales/checkout-command-store';
 import { api, ApiError, Category, Contact, MoneyAccount, Product, resolveAssetUrl, StockLocation, Variant } from '@/services/api';
@@ -54,14 +55,14 @@ export default function NewSale() {
   const [catalogCategories, setCatalogCategories] = useState<Category[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [locations, setLocations] = useState<StockLocation[]>([]);
-  const [accounts, setAccounts] = useState<MoneyAccount[]>([]);
+  const [paymentAccounts, setPaymentAccounts] = useState<{ businessId: number; accounts: MoneyAccount[] }>();
   const [cart, setCart] = useState<Record<string, number>>({});
   const [unitPrices, setUnitPrices] = useState<Record<string, string>>({});
   const [customerId, setCustomerId] = useState('');
   const [locationId, setLocationId] = useState<number | null>(null);
   const locationRef = useRef(locationId);
   const catalogRequest = useRef(0);
-  const [accountId, setAccountId] = useState('');
+  const [chosenAccount, setChosenAccount] = useState<{ businessId: number; locationId: number; id: string }>();
   const tier: 'retail' | 'wholesale' = mode === 'quick' ? 'retail' : 'wholesale';
   const [paymentMode, setPaymentMode] = useState<'full' | 'partial' | 'due' | ''>('');
   const [paid, setPaid] = useState('');
@@ -196,13 +197,13 @@ export default function NewSale() {
       const nextLocationId = selectedLocation?.id ?? null;
       if (nextLocationId !== locationRef.current) {
         catalogRequest.current += 1;
+        setChosenAccount(undefined);
         setCart({}); setUnitPrices({}); setPinnedItems([]); setScannedItems([]);
         setProducts([]); setSearchProducts([]); setCatalogLoading(true);
       }
       locationRef.current = nextLocationId;
       setLocationId(nextLocationId);
-      setAccounts(options.accounts.filter((item) => item.is_active));
-      setAccountId((current) => options.accounts.some((item) => item.is_active && item.id === current) ? current : options.accounts.find((item) => item.is_active && item.is_default)?.id || options.accounts.find((item) => item.is_active)?.id || '');
+      setPaymentAccounts({ businessId, accounts: options.accounts });
       setCatalogCategories(categoryResult.categories.filter((category) => category.is_active));
       setCatalogRefresh((current) => current + 1);
       setError('');
@@ -288,7 +289,11 @@ export default function NewSale() {
   const selectedCustomer = contacts.find((contact) => contact.id === customerId);
   const selectedLocation = locations.find((location) => location.id === locationId);
   const effectiveSaleLocation = selectedLocation;
-  const selectedAccount = accounts.find((account) => account.id === accountId);
+  const { available: accounts, selected: selectedAccount } = checkoutAccounts(
+    paymentAccounts?.businessId === businessId ? paymentAccounts?.accounts ?? [] : [],
+    locationId,
+    chosenAccount?.businessId === businessId && chosenAccount?.locationId === locationId ? chosenAccount.id : undefined,
+  );
 
   function changeQuantity(productId: string, delta: number) {
     if (delta > 0) {
@@ -352,6 +357,7 @@ export default function NewSale() {
     const paidAmount = paymentMode === 'full' ? total.toFixed(2) : (paymentMode === 'due' ? '0' : (paid.trim() || '0'));
     const billingAddress = effectiveSaleLocation?.address?.trim() ?? '';
     if (!session || !businessId || !locationId) { setError('Choose a stock location to continue.'); return; }
+    if (Number(paidAmount) > 0 && !selectedAccount) { setError('Choose a payment account to continue.'); return; }
     if (!billingAddress) { setError('Add an address to the selected shop before completing this sale.'); return; }
     if (deliveryFee && (!/^\d+(?:\.\d{1,2})?$/.test(deliveryFee) || Number(deliveryFee) < 0)) { setError('Enter a valid delivery charge with up to two decimal places.'); return; }
     if (Number(deliveryFee || 0) > 0 && !deliveryAddress.trim()) { setError('Add the delivery address for this charge.'); return; }
@@ -363,7 +369,7 @@ export default function NewSale() {
         mode, price_tier: tier, location_id: locationId,
         ...(customerId ? { customer_id: customerId } : {}), paid: paidAmount,
         ...(Number(paidAmount) < total ? { due_date: dueDate } : {}),
-        ...(Number(paidAmount) > 0 ? { account_id: accountId } : {}),
+        ...(Number(paidAmount) > 0 && selectedAccount ? { account_id: selectedAccount.id } : {}),
         discount: discount || '0', discount_type: discountType,
         delivery_fee: deliveryFee.trim() || '0', delivery_address: deliveryAddress.trim(),
         billing_address: { text: billingAddress, location_id: String(locationId) },
@@ -447,7 +453,7 @@ export default function NewSale() {
           {assignedShopId ? <Text style={styles.locationOptionMeta}>Assigned shop</Text>
             : <AppSymbol name={!assignedShopId && showLocationPicker ? 'up' : 'down'} size={18} color={palette.primaryDeep} />}
         </Pressable>
-        {showLocationPicker ? <View style={styles.locationMenu}>{locations.map((location) => <Pressable key={location.id} onPress={() => { if (location.id !== locationId) { locationRef.current = location.id; catalogRequest.current += 1; setLocationId(location.id); setCart({}); setUnitPrices({}); setPinnedItems([]); setScannedItems([]); setProducts([]); setSearchProducts([]); setCatalogLoading(true); setError(''); } setShowLocationPicker(false); }} style={styles.locationOption}><View style={styles.locationOptionCopy}><Text style={styles.locationOptionName}>{location.name}</Text><Text style={styles.locationOptionMeta}>{location.type === 'warehouse' ? 'Warehouse' : 'Shop'}{location.is_default ? ' · Default' : ''}</Text></View>{location.id === locationId ? <AppSymbol name="activate" size={18} color={palette.primaryDeep} /> : null}</Pressable>)}</View> : null}
+        {showLocationPicker ? <View style={styles.locationMenu}>{locations.map((location) => <Pressable key={location.id} onPress={() => { if (location.id !== locationId) { locationRef.current = location.id; catalogRequest.current += 1; setLocationId(location.id); setChosenAccount(undefined); setCart({}); setUnitPrices({}); setPinnedItems([]); setScannedItems([]); setProducts([]); setSearchProducts([]); setCatalogLoading(true); setError(''); } setShowLocationPicker(false); }} style={styles.locationOption}><View style={styles.locationOptionCopy}><Text style={styles.locationOptionName}>{location.name}</Text><Text style={styles.locationOptionMeta}>{location.type === 'warehouse' ? 'Warehouse' : 'Shop'}{location.is_default ? ' · Default' : ''}</Text></View>{location.id === locationId ? <AppSymbol name="activate" size={18} color={palette.primaryDeep} /> : null}</Pressable>)}</View> : null}
         <View style={styles.searchBox}>
           <AppSymbol name="products" size={18} color={palette.muted} />
           <TextInput value={query} onChangeText={setQuery} placeholder="Search products or SKU" placeholderTextColor={palette.muted} style={styles.searchInput} />
@@ -560,7 +566,9 @@ export default function NewSale() {
           {paymentMode !== 'full' && paymentMode !== '' ? <View style={{ gap: 7 }}><Text style={styles.fieldLabel}>Due date *</Text><DateField label="Customer due date" value={dueDate} onChange={setDueDate} /></View> : null}
           {paymentMode === 'full' || paymentMode === 'partial' ? <>
             <Text style={styles.fieldLabel}>Payment account · {selectedAccount?.name ?? 'Choose account'}</Text>
-            {accounts.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.inlineChips}>{accounts.map((account) => <Chip key={account.id} label={account.name} selected={accountId === account.id} onPress={() => setAccountId(account.id)} />)}</ScrollView> : <Text style={styles.muted}>No payment account is set up yet.</Text>}
+            {accounts.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.inlineChips}>{accounts.map((account) => <Chip key={account.id} label={account.name} selected={selectedAccount?.id === account.id} onPress={() => {
+              if (businessId && locationId) setChosenAccount({ businessId, locationId, id: account.id });
+            }} />)}</ScrollView> : <Text style={styles.muted}>No payment accounts are available for this location.</Text>}
             <Pressable onPress={() => router.push('/money/accounts' as Href)} style={{ minHeight: 38, flexDirection: 'row', alignItems: 'center', gap: 6 }}><AppSymbol name="plus" size={15} color={palette.primaryDeep} /><Text style={styles.changeText}>{accounts.length ? 'Manage payment accounts' : 'Add payment account'}</Text></Pressable>
           </> : null}
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11, padding: 12, backgroundColor: palette.primarySoft, borderWidth: 1, borderColor: palette.border, borderRadius: 15 }}><View style={styles.locationIcon}><AppSymbol name="location" size={17} color={palette.primaryDeep} /></View><View style={styles.customerCopy}><Text style={styles.customerName}>Shop address · {effectiveSaleLocation?.name ?? 'Selected shop'}</Text><Text style={styles.customerHint}>{effectiveSaleLocation?.address || 'Shop address is required'}</Text></View>{effectiveSaleLocation?.address ? <AppSymbol name="activate" size={18} color={palette.primaryDeep} /> : null}</View>

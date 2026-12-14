@@ -4,6 +4,7 @@ from django.core.files.storage import default_storage
 from django.db import models
 from django.db.models import Sum
 from rest_framework import serializers
+from accounting.formatting import decimal_text
 
 from .models import Category, Product, ProductVariant, ProductUnit, StockBatch
 
@@ -32,7 +33,7 @@ class ProductVariantSerializer(serializers.ModelSerializer):
         total = balances.filter(
             models.Q(batch__isnull=True) | models.Q(batch__expires_on__isnull=True) | models.Q(batch__expires_on__gte=today)
         ).aggregate(total=Sum('quantity'))['total']
-        return str(total or 0)
+        return decimal_text(total or 0)
 
     def get_out_of_stock(self, obj):
         return float(self.get_sellable_stock(obj)) <= 0
@@ -179,7 +180,7 @@ class ProductListSerializer(serializers.ModelSerializer):
     def get_sellable_stock(self, obj):
         if obj.product_type == 'variant' and len({variant.base_unit for variant in obj.variants.all() if variant.is_active}) > 1:
             return None
-        return str(obj.sellable_sum or 0)
+        return decimal_text(obj.sellable_sum or 0)
 
     def get_stock_by_unit(self, obj):
         if obj.product_type == 'simple':
