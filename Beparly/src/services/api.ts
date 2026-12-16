@@ -254,6 +254,11 @@ async function uploadBusinessLogo(token: string, businessId: number, uri: string
 }
 
 export const api = {
+  importTypes: (token: string, businessId: number) => request<{ types: import('@/features/imports/types').ImportType[]; max_rows: number; max_bytes: number }>(`businesses/${businessId}/imports/types/`, 'GET', undefined, token),
+  importSessions: (token: string, businessId: number) => request<{ sessions: import('@/features/imports/types').ImportSummary[] }>(`businesses/${businessId}/imports/`, 'GET', undefined, token),
+  importSession: (token: string, businessId: number, id: string, page = 1) => request<import('@/features/imports/types').ImportSession>(`businesses/${businessId}/imports/${id}/?page=${page}`, 'GET', undefined, token),
+  processImport: (token: string, businessId: number, id: string, approvedContacts: string[]) => request<import('@/features/imports/types').ImportSession>(`businesses/${businessId}/imports/${id}/process/`, 'POST', { approved_contacts: approvedContacts }, token),
+  importUrl: (businessId: number, suffix = '') => `${apiBaseUrl()}/api/v1/businesses/${businessId}/imports/${suffix}`,
   media: (token: string, businessId: number, page = 1) =>
     request<{ images: MediaImage[]; next_page: number | null }>(`businesses/${businessId}/media/?page=${page}`, 'GET', undefined, token),
   mediaDetail: (token: string, businessId: number, id: string) =>

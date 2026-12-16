@@ -8,6 +8,7 @@ import { useKeyboardVisible } from '@/hooks/use-keyboard-visible';
 import { toast } from 'tamagui/toast';
 
 import { AppSymbol } from '@/components/app-symbol';
+import { ImportShortcut } from '@/features/imports/import-shortcut';
 import { AppText as Text } from '@/components/app-text';
 import { DateField } from '@/components/date-field';
 import { RefreshableScrollView } from '@/components/refreshable-scroll-view';
@@ -140,6 +141,7 @@ export function ProductListScreen() {
     stock_asc: 'Stock: low to high', stock_desc: 'Stock: high to low',
   };
   return <Shell title="Products"><View style={[styles.listBody, width >= TABLET_WIDTH && styles.wideListBody]}>
+    <ImportShortcut kind="products" />
     <View style={styles.kpiRow}>
       <Pressable accessibilityRole="button" accessibilityLabel="Show active products" onPress={() => { setActive('true'); setStock('all'); }} style={[styles.kpiCard, active === 'true' && stock === 'all' && styles.kpiSelected]}><AppSymbol name="products" size={18} color={palette.primary} /><Text style={styles.kpiValue}>{summary?.active_products ?? '—'}</Text><Text style={styles.kpiLabel}>Active</Text></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Show low stock products" onPress={() => { setStock('low_stock'); setActive('true'); }} style={[styles.kpiCard, stock === 'low_stock' && styles.kpiSelected]}><AppSymbol name="warning" size={18} color={palette.primary} /><Text style={styles.kpiValue}>{summary?.low_stock ?? '—'}</Text><Text style={styles.kpiLabel}>Low stock</Text></Pressable>

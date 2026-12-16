@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useKeyboardVisible } from '@/hooks/use-keyboard-visible';
 
 import { AppSymbol, type symbols } from '@/components/app-symbol';
+import { ImportShortcut } from '@/features/imports/import-shortcut';
 import { AppText as Text } from '@/components/app-text';
 import { RefreshableScrollView } from '@/components/refreshable-scroll-view';
 import { Entrance, PressScale } from '@/components/motion';
@@ -149,6 +150,7 @@ export function LocationsScreen() {
     <PressScale accessibilityRole="button" accessibilityLabel="Add storage unit" onPress={() => router.push('/stock/new')} style={styles.floatingAdd}>
       <View style={styles.floatingFace}><AppSymbol name="plus" size={27} color={palette.surface} /></View>
     </PressScale> : null}>
+    <ImportShortcut kind="locations" />
     {loading ? <View style={styles.loading}><ActivityIndicator color={palette.primary} /><Text style={styles.muted}>Loading storage units…</Text></View> :
       error ? <Message title="Storage units unavailable" detail={error} retry={() => void refresh()} /> : <>
         <View style={styles.kpiGrid}>

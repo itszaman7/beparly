@@ -4,6 +4,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, TextInput, useWin
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppText as Text } from '@/components/app-text';
 import { AppSymbol } from '@/components/app-symbol';
+import { ImportShortcut } from '@/features/imports/import-shortcut';
 import { RefreshableScrollView } from '@/components/refreshable-scroll-view';
 import { PartyAvatar, PartyButton, PartyInfo, PartyMetric } from '@/features/contacts/party-ui';
 import { useAuth } from '@/features/auth/auth-context';
@@ -102,6 +103,7 @@ export function ContactsScreen() {
   }
 
   return <Shell title="Contacts" onRefresh={() => load()}>
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}><ImportShortcut kind="customers" /><ImportShortcut kind="suppliers" /></View>
     <View style={styles.topRow}><View style={{ flex: 1, minWidth: 200 }}><Text style={styles.pageHeading}>Customers & suppliers</Text><Text style={styles.muted}>Find people, check dues, and open their account ledger.</Text></View><PartyButton label={adding ? 'Close form' : '+ Add contact'} primary onPress={() => setAdding(!adding)} /></View>
     <TextInput value={query} onChangeText={setQuery} placeholder="Search name, phone or location" placeholderTextColor="#83918B" style={styles.search} accessibilityLabel="Search contacts" />
     <View style={styles.chips}><Chip label="All" selected={role === 'all'} onPress={() => setRole('all')} /><Chip label="Customers" selected={role === 'customer'} onPress={() => setRole('customer')} /><Chip label="Suppliers" selected={role === 'supplier'} onPress={() => setRole('supplier')} /></View>

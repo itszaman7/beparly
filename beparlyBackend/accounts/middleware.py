@@ -33,5 +33,6 @@ class ApiCorsMiddleware:
             response['Access-Control-Allow-Origin'] = origin
             response['Access-Control-Allow-Methods'] = 'GET, POST, PATCH, DELETE, OPTIONS'
             response['Access-Control-Allow-Headers'] = 'Authorization, Content-Type, X-Command-ID'
+            response['Access-Control-Expose-Headers'] = 'Content-Disposition'
             response['Vary'] = 'Origin'
         return response

@@ -71,6 +71,7 @@ INSTALLED_APPS = [
     'sales.apps.SalesConfig',
     'purchases',
     'media_library',
+    'imports',
 ]
 
 MIDDLEWARE = [

@@ -6,6 +6,7 @@ import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleShee
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppSymbol, type AppSymbolName } from '@/components/app-symbol';
+import { ImportShortcut } from '@/features/imports/import-shortcut';
 import { AppText as Text } from '@/components/app-text';
 import { DateField } from '@/components/date-field';
 import { RefreshableScrollView } from '@/components/refreshable-scroll-view';
@@ -93,6 +94,7 @@ export function SuppliersScreen() {
   }, [session, appliedSearch]);
   useFocusEffect(useCallback(() => { void load(1); }, [load]));
   return <Screen title="Suppliers" icon="parties" backTo="/more" wide onRefresh={() => load(1)}>
+    <ImportShortcut kind="suppliers" />
     <View style={supplierStyles.topRow}><View style={{ flex: 1, minWidth: 180 }}><Text style={supplierStyles.pageHeading}>Supplier directory</Text><Text style={styles.muted}>Check payables, purchases and supplier account history.</Text></View><PartyButton label="+ Add supplier" primary onPress={() => router.push('/suppliers/new')} /></View>
     <TextInput value={search} onChangeText={setSearch} placeholder="Search supplier name or phone" placeholderTextColor="#83918B" style={supplierStyles.search} accessibilityLabel="Search suppliers" />
     <ErrorText value={error} />

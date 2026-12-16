@@ -24,6 +24,7 @@ urlpatterns = [
     path('healthz/', health),
     path('admin/', admin.site.urls),
     path('api/v1/', include('audit.urls')),
+    path('api/v1/', include('imports.urls')),
     path('api/v1/', include('accounts.urls')),
     path('api/v1/', include('stockkeeper.urls')),
     path('api/v1/', include('products.urls')),

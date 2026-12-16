@@ -72,6 +72,7 @@ function Navigation() {
             <Stack.Screen name="contacts" />
             <Stack.Screen name="business-settings" />
             <Stack.Screen name="media" />
+            <Stack.Screen name="imports" />
             <Stack.Screen name="print-settings" />
             <Stack.Screen name="sign-in" />
             <Stack.Screen name="register" />
