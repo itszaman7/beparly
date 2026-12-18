@@ -8,7 +8,7 @@ from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
-from .documents import _address, _money, _wrap
+from .documents import _address, _money, _wrap, shop_address
 from .quotation_documents import _font
 
 
@@ -109,7 +109,7 @@ def render_delivery_challan(sale, paper=None):
                     pass
             name_x = left + (23 * mm if logo else 0)
             name_y = wrapped(sale.business.name, name_x, y, table_width * .55 - (name_x - left), 11)
-            for detail in (sale.business.phone, sale.business.address):
+            for detail in (sale.business.phone, shop_address(sale)):
                 if detail:
                     name_y = wrapped(detail, name_x, name_y, table_width * .55 - (name_x - left), 7)
             draw(f'No: {sale.challan_number}', right, y, 9, 'right')

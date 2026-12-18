@@ -55,6 +55,15 @@ def _address(value):
     return ', '.join(str(part) for part in value.values() if part) if isinstance(value, dict) else str(value or '')
 
 
+def shop_address(sale):
+    snapshot = getattr(sale, 'billing_address', None)
+    address = snapshot.get('text', '') if isinstance(snapshot, dict) else snapshot
+    if address and str(address).strip():
+        return str(address).strip()
+    location = getattr(sale, 'location', None)
+    return (getattr(location, 'address', '') or '').strip() or sale.business.address
+
+
 def render_sale_document(sale, kind, paper=None):
     service_title = getattr(sale, 'service_title', '')
     if service_title and kind in ('challan', 'label'):
@@ -78,6 +87,7 @@ def render_sale_document(sale, kind, paper=None):
     total = sale.total - returned
     due = max(Decimal('0'), total - sale.paid) if service_title else total - sale.paid
     footer = sale.business.invoice_footer_text.strip()
+    seller_address = shop_address(sale)
     footer_lines = _wrap(footer, font, 8, right - left) if footer else []
     footer_space = (12 + len(footer_lines) * 4.5) * mm if footer_lines else 0
     bottom_margin = (6 if receipt else 12 if paper == 'A5' else 22) * mm
@@ -104,7 +114,7 @@ def render_sale_document(sale, kind, paper=None):
         header = (17 if sale.business.logo else 0) + 17
         header += 6 * len(_wrap(sale.business.name, font, 12, inner_width))
         header += sum(4 * len(_wrap(detail, font, 8, inner_width))
-                      for detail in (sale.business.phone, sale.business.address) if detail)
+                      for detail in (sale.business.phone, seller_address) if detail)
         header += 5 * (1 + len(_wrap(receipt_title, font, 9, inner_width)) + len(_wrap(customer, font, 8, inner_width)))
         if service_title:
             header += 5 * len(_wrap(service_title, font, 9, inner_width))
@@ -194,7 +204,7 @@ def render_sale_document(sale, kind, paper=None):
         for part in _wrap(sale.business.name, font, 12, right - left):
             draw(part, width / 2, y, 12, INK, 'center')
             y -= 6 * mm
-        for detail in (sale.business.phone, sale.business.address):
+        for detail in (sale.business.phone, seller_address):
             if detail:
                 for part in _wrap(detail, font, 8, right - left):
                     draw(part, width / 2, y, 8, MUTED, 'center')
@@ -217,7 +227,7 @@ def render_sale_document(sale, kind, paper=None):
         for part in _wrap(sale.business.name, font, 12, company_width - (name_x - left)):
             draw(part, name_x, name_y, 12)
             name_y -= 5 * mm
-        for detail in (sale.business.phone, sale.business.address):
+        for detail in (sale.business.phone, seller_address):
             if detail:
                 for part in _wrap(detail, font, 8, company_width - (name_x - left)):
                     draw(part, name_x, name_y, 8, MUTED)

@@ -9,7 +9,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen import canvas
 
 from .quotation_documents import _font
-from .documents import _address, _money, _wrap
+from .documents import _address, _money, _wrap, shop_address
 from accounts.label_settings import label_settings
 
 
@@ -29,7 +29,8 @@ def render_thermal_label(sale):
     due = total - sale.paid
 
     business_name = _wrap(sale.business.name, font, 11, right - left)
-    business_address = _wrap(sale.business.address, font, 7.5, right - left) if sale.business.address else []
+    seller_address = shop_address(sale)
+    business_address = _wrap(seller_address, font, 7.5, right - left) if seller_address else []
     customer_address = _address(sale.customer_address_snapshot)
     address_lines = _wrap(customer_address, font, 7.5, right - left) if customer_address else []
     customer_name = _wrap(f'To: {sale.customer_name_snapshot or "Walk-in Customer"}', font, 8, right - left - 4 * mm)
