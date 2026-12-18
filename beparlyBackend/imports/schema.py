@@ -19,7 +19,15 @@ OPENING = [
     field('batch', 'Batch number', help='Required when tracking batches or expiry.'),
     field('expiry_date', 'Expiry date', help='Use YYYY-MM-DD for expiry-tracked stock.'),
 ]
-OPTIONS = [field('color', 'Color'), field('size', 'Size')]
+ATTRIBUTE_PAIRS = tuple((f'attribute_{i}', f'attribute_value_{i}') for i in range(1, 9))
+OPTIONS = [
+    {**option, 'advanced': True}
+    for i, (name, value) in enumerate(ATTRIBUTE_PAIRS, 1)
+    for option in (
+        field(name, f'Attribute {i}', help='Optional. Enter the attribute name, such as Storage.'),
+        field(value, f'Value {i}', help='Enter the value for this attribute, such as 128 GB.'),
+    )
+] + [{**field(key, label), 'legacy': True} for key, label in [('color', 'Color'), ('size', 'Size')]]
 SUPPLIER = field('supplier', 'Supplier', help='Optional. Enter the supplier name. New suppliers are listed in review.', permission='contacts.supplier_view')
 PRODUCT = [field('name', 'Product name', True, 'চাল'), field('sku', 'SKU', True, 'RICE-01'),
            field('barcode', 'Barcode', example='001234567890'),
@@ -28,19 +36,20 @@ PRODUCT = [field('name', 'Product name', True, 'চাল'), field('sku', 'SKU',
            *PRICES, field('minimum_stock', 'Low-stock threshold', example='0'),
            field('tracking_mode', 'Tracking', example='simple', help='simple, batch or expiry')]
 PRODUCT_UPLOAD = [
-    PRODUCT[0], field('category', 'Category', help='Enter the category name.'), *OPTIONS,
+    PRODUCT[0], field('category', 'Category', help='Enter the category name.'),
     PRICES[1], PRICES[0], OPENING[0], SUPPLIER, {**PRODUCT[1], 'required': False, 'example': ''},
     PRODUCT[2],
     *[{**f, 'advanced': True} for f in [PRICES[2], *PRODUCT[4:6], *PRODUCT[9:], *OPENING[1:]]],
+    *OPTIONS,
     {**PRODUCT[3], 'legacy': True},
 ]
 CONTACT = [field('name', 'Name', True, 'Rahman Traders'), field('phone', 'Phone', example='01712345678'),
            field('address', 'Address'), field('district', 'District'), field('area', 'Area'),
            field('notes', 'Notes')]
 SPECS = {
-    'products': dict(label='Products', description='Regular products and products with sizes or colors.',
+    'products': dict(label='Products', description='Regular products and products with variants.',
                      permission='catalog.create', friendly=True,
-                     prerequisites='Use one row per product or size and color. Repeat the product name for its variants. Leave SKU blank to generate it.', fields=PRODUCT_UPLOAD),
+                     prerequisites='Use one row per product. For variants, repeat the product name and fill in the attribute names and values. Leave SKU blank to generate it.', fields=PRODUCT_UPLOAD),
     'variants': dict(label='Variant products', description='One row per size, color or other variant.',
                     permission='catalog.variants', prerequisites='Import categories first. Repeat parent details for each variant.',
                     fields=[field('product_sku', 'Parent SKU', True, 'SHIRT'),
@@ -51,12 +60,12 @@ SPECS = {
                             field('attribute.Color', 'Color', True, 'Red', help='Rename/add attribute.<name> columns; up to 8 attributes.'),
                             field('attribute.Size', 'Size', True, 'M'), *OPENING, SUPPLIER]),
     'packaging': dict(label='Packaging units', description='Cartons, packs and validated unit conversions.',
-                     permission='catalog.packaging', friendly=True, prerequisites='Enter the name of an existing product. Add its color or size when it has variants.', fields=[
-                         field('product_name', 'Product name', example='Rice'), *OPTIONS,
+                     permission='catalog.packaging', friendly=True, prerequisites='Enter the name of an existing product. Enter its attributes or choose the variant in review.', fields=[
+                         field('product_name', 'Product name', example='Rice'),
                          field('name', 'Package name', True, 'Carton'),
                          field('factor', 'Base units per package', True, '12'),
                          field('selling_price', 'Selling price', example='1100.00', permission='catalog.prices'),
-                         field('barcode', 'Barcode'), {**field('sku', 'Product / variant SKU'), 'legacy': True}]),
+                         field('barcode', 'Barcode'), *OPTIONS, {**field('sku', 'Product / variant SKU'), 'legacy': True}]),
     'categories': dict(label='Categories', description='Categories and nested subcategories.',
                       permission='catalog.categories', friendly=True, prerequisites='For a subcategory, enter its parent’s name under “Under category.” The parent can be in the same file.', fields=[
                           field('name', 'Category name', True, 'Rice'), field('parent_name', 'Under category'),

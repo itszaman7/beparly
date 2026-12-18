@@ -84,17 +84,16 @@ class ImportTemplate(ImportView):
         fields = permitted_fields(kind, member)
         fields = [{**f, 'header': f['label'] if SPECS[kind].get('friendly') else f['key']} for f in fields]
         headers = [f['header'] for f in fields]
-        examples = [{f['key']: f['example'] for f in fields}]
+        sample = {f['key']: f['example'] for f in fields}
         if kind == 'products':
-            examples.extend([
-                {'name': 'Phone case', 'category': 'Accessories', 'color': 'Black', 'retail_price': '350',
-                 'purchase_price': '200', 'opening_quantity': '5', 'supplier': 'Rahman Traders'},
-                {'name': 'Phone case', 'category': 'Accessories', 'color': 'Blue', 'retail_price': '350'},
-            ])
+            sample = {'name': 'USB drive', 'category': 'Electronics', 'attribute_1': 'Storage',
+                      'attribute_value_1': '64 GB', 'attribute_2': 'Connector', 'attribute_value_2': 'USB-C',
+                      'retail_price': '700', 'purchase_price': '550', 'opening_quantity': '5',
+                      'supplier': 'Rahman Traders'}
         elif kind == 'categories':
-            examples.append({'name': 'Basmati', 'parent_name': 'Rice'})
+            sample = {'name': 'Basmati', 'parent_name': 'Rice'}
         data = render_file(headers, [], output, instructions=fields,
-                           examples=[[row.get(f['key'], '') for f in fields] for row in examples])
+                           sample=[sample.get(f['key'], '') for f in fields])
         return attachment(data, f'{kind}-template', output)
 
 

@@ -19,7 +19,7 @@ from audit.models import AuditEvent
 from products.models import Category, Product, ProductUnit, ProductVariant
 from stockkeeper.models import StockLocation, StockMovement
 
-from .files import parse_file, render_file
+from .files import SAMPLE_PREFIX, parse_file, render_file
 from .models import ImportSession
 from .schema import SPECS
 from .services import create_session, process_batch
@@ -85,28 +85,45 @@ class ImportTests(TestCase):
                 with self.subTest(kind=kind, output=output):
                     template = self.client.get(self.root + f'templates/{kind}/?format={output}', **self.headers)
                     self.assertEqual(template.status_code, 200)
+                    with self.assertRaisesMessage(ValueError, 'Add your own records below the sample row'):
+                        parse_file(SimpleUploadedFile(f'template.{output}', template.content), kind)
                     if output == 'xlsx':
                         book = load_workbook(BytesIO(template.content))
                         self.assertEqual(book.sheetnames, ['Data', 'Instructions', 'Examples'])
                         data_sheet = book['Data']
                         self.assertEqual(data_sheet.cell(2, 1).number_format, '@')
-                        data_sheet.append([])  # formatted template rows do not count as data
+                        self.assertTrue(data_sheet.cell(2, 1).value.startswith(SAMPLE_PREFIX))
                         for index, field in enumerate(fields, 1):
-                            data_sheet.cell(2, index, field['example'])
+                            data_sheet.cell(3, index, field['example'])
                         stream = BytesIO()
                         book.save(stream)
                         file = SimpleUploadedFile('template.xlsx', stream.getvalue())
                     else:
                         text = template.content.decode('utf-8-sig')
+                        downloaded = list(csv.reader(StringIO(text)))
+                        self.assertEqual(len(downloaded), 2)
+                        self.assertTrue(downloaded[1][0].startswith(SAMPLE_PREFIX))
                         stream = StringIO(text, newline='')
                         stream.seek(0, 2)
                         csv.writer(stream).writerow([field['example'] for field in fields])
                         file = SimpleUploadedFile('template.csv', stream.getvalue().encode('utf-8-sig'))
                     headers, rows, _ = parse_file(file, kind)
                     self.assertEqual(len(rows), 1)
+                    self.assertEqual(rows[0]['number'], 3)
                     self.assertEqual(headers, [field['key'] for field in fields])
                     if 'phone' in headers:
                         self.assertEqual(rows[0]['values']['phone'], '01712345678')
+
+    def test_sample_rows_do_not_consume_the_import_row_limit(self):
+        headers = ['Category name', 'Under category']
+        for output in ('csv', 'xlsx'):
+            with self.subTest(output=output):
+                data = render_file(headers, [[f'Category {i}', ''] for i in range(1000)], output,
+                                   sample=['Do not create this category', ''])
+                _, rows, _ = parse_file(SimpleUploadedFile(f'categories.{output}', data), 'categories')
+                self.assertEqual(len(rows), 1000)
+                self.assertEqual(rows[0], {'number': 3, 'values': {'name': 'Category 0', 'parent_name': ''}})
+                self.assertEqual(rows[-1]['number'], 1002)
 
     def test_categories_parent_order_and_failed_dependency(self):
         response = self.upload('categories', ['name', 'parent_path'], [['Child', 'Food'], ['Food', ''], ['Bad/Name', ''], ['Child', 'Bad/Name']])
@@ -183,6 +200,33 @@ class ImportTests(TestCase):
         self.assertEqual(result.status_code, 201, result.content)
         self.assertEqual(result.json()['kind'], 'variants')
         self.assertEqual(self.process(result.json()['id']).json()['totals']['created'], 1)
+
+    def test_product_and_package_templates_accept_custom_attribute_names(self):
+        headers = ['Product name', 'Attribute 1', 'Value 1', 'Attribute 2', 'Value 2']
+        uploaded = self.upload('products', headers, [
+            ['USB drive', 'Storage', '64 GB', 'Connector', 'USB-C'],
+            ['USB drive', 'connector', 'USB-C', 'storage', '128 GB'],
+            ['Adapter', 'Plug', '', '', ''],
+            ['Cable', 'Length', '1 m', 'length', '2 m'],
+            ['Charger', '', '', '', ''],
+        ])
+        self.assertEqual(uploaded.status_code, 201, uploaded.content)
+        preview = uploaded.json()
+        self.assertEqual(preview['totals']['ready'], 3)
+        self.assertEqual(preview['totals']['rejected'], 2)
+        self.assertEqual({item['issues'][0]['field'] for item in preview['items'] if item['issues']},
+                         {'attribute_value_1', 'attribute_2'})
+        self.assertEqual(self.process(preview['id']).json()['totals']['created'], 3)
+        drive = Product.objects.get(name='USB drive')
+        self.assertEqual(set(drive.attributes.values_list('name', flat=True)), {'Storage', 'Connector'})
+        self.assertEqual(drive.variants.count(), 2)
+        self.assertEqual(Product.objects.get(name='Charger').product_type, 'simple')
+
+        preview = self.upload('packaging', headers + ['Package name', 'Base units per package'],
+                              [['USB drive', 'Storage', '128 GB', 'Connector', 'USB-C', 'Box', '10']]).json()
+        self.assertEqual(preview['totals']['ready'], 1)
+        self.assertEqual(self.process(preview['id']).json()['totals']['created'], 1)
+        self.assertTrue(ProductUnit.objects.get().variant.selections.filter(value__value='128 GB').exists())
 
     def test_existing_product_needs_confirmation_for_new_color(self):
         headers = ['Product name', 'Color']

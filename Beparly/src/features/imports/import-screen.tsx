@@ -265,7 +265,7 @@ function ImportWizard() {
             <Text style={s.heading}>{selected.label}</Text><Text style={s.body}>{selected.prerequisites}</Text>
             <Text style={s.caption}>Excel or UTF-8 CSV · Up to 1,000 rows · Maximum 5 MB</Text>
             <View style={s.subsection}><Text style={s.recordTitle}>1. Download and fill your template</Text>
-              <Text style={s.body}>Fill the Data sheet in Excel. Use the Examples sheet as a guide.</Text>
+              <Text style={s.body}>Enter your records below the sample row. The importer skips the sample automatically. In Excel, use the Data sheet.</Text>
               <View style={s.actions}><Action label="Download Excel template" icon="reports" secondary disabled={!!busy} onPress={() => download('xlsx')} /><Action label="CSV template" secondary disabled={!!busy} onPress={() => download('csv')} /></View>
               <Pressable accessibilityRole="button" accessibilityState={{ expanded: showFields }} onPress={() => setShowFields(v => !v)} style={s.detailsAction}><Text style={s.link}>{showFields ? 'Hide columns' : 'View columns and required fields'}</Text><AppSymbol name={showFields ? 'up' : 'down'} size={16} color={p.primaryDeep} /></Pressable>
               {showFields && <View style={s.details}>{selected.fields.map(field => <View style={s.fieldGuide} key={field.key}><Text style={s.recordTitle}>{field.label}{field.required ? ' *' : ''}</Text>{field.help && <Text style={s.caption}>{field.help}</Text>}</View>)}</View>}

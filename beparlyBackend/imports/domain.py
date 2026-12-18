@@ -18,7 +18,7 @@ from stockkeeper.models import StockLocation
 from stockkeeper.services import receive, validate_location
 from stockkeeper.views import parse_location_data
 
-from .schema import SPECS
+from .schema import ATTRIBUTE_PAIRS, SPECS
 
 
 class RowError(ValueError):
@@ -171,8 +171,34 @@ def product_setup(member, values, selection=None):
     return dict(category=category, new_category=new_category, supplier=supplier, new_supplier=new_supplier)
 
 
+def has_attributes(values):
+    return any(values.get(key) for pair in ATTRIBUTE_PAIRS for key in pair) or bool(values.get('color') or values.get('size'))
+
+
 def option_values(values):
-    return {option: values[option.casefold()] for option in ('Color', 'Size') if values.get(option.casefold())}
+    options = {}
+
+    def add(name, value, name_field, value_field):
+        if not name:
+            raise RowError(name_field, 'Enter an attribute name for this value.')
+        if not value:
+            raise RowError(value_field, 'Enter a value for this attribute.')
+        if len(name) > 80 or len(value) > 100:
+            raise RowError('attributes', 'Use up to 80 characters for a name and 100 for a value.')
+        if name.casefold() in options:
+            raise RowError(name_field, 'Each attribute name can appear only once per row.')
+        options[name.casefold()] = (name, value)
+
+    for name_key, value_key in ATTRIBUTE_PAIRS:
+        name, value = values.get(name_key), values.get(value_key)
+        if name or value:
+            add(name, value, name_key, value_key)
+    for key, label in (('color', 'Color'), ('size', 'Size')):
+        if values.get(key):
+            add(label, values[key], key, key)
+    if len(options) > len(ATTRIBUTE_PAIRS):
+        raise RowError('attributes', 'Use up to eight attributes per row.')
+    return dict(options.values())
 
 
 def package_product(candidates, values, selection):
@@ -237,7 +263,7 @@ def prepare(kind, rows, member, virtual_categories=(), selections=None):
         if values.get('tracking_mode', 'simple') not in ('', 'simple'):
             require(member, 'stock.tracking')
     values = rows[0]['values']
-    if kind == 'products' and any(row['values'].get('color') or row['values'].get('size') for row in rows):
+    if kind == 'products' and any(has_attributes(row['values']) for row in rows):
         require(member, 'catalog.variants')
         return prepare_variants(rows, member, named=True, selected=selections)
     if kind == 'products':
@@ -354,16 +380,20 @@ def prepare_variants(rows, member, *, named=False, selected=None):
     if any(row['values']['name'].casefold() != values['name'].casefold() for row in rows):
         raise RowError('name', 'Use the same product name for every variant.')
     variants, stocks, combinations, attributes = [], [], set(), {}
+    attribute_names = {}
     for row in rows:
         value = row['values']
         selections = option_values(value) if named else {k[10:]: v for k, v in value.items() if k.startswith('attribute.')}
         if not selections or any(not v or len(v) > 100 for v in selections.values()):
-            raise RowError('attributes', 'Enter a color or size for each variant. Use at most 100 characters per value.')
-        if attributes and set(selections) != set(attributes):
-            raise RowError('attributes', 'Fill in the same option columns for all variants of this product.')
+            raise RowError('attributes', 'Enter the attribute values for every variant. Use up to 100 characters per value.')
+        if not attribute_names:
+            attribute_names = {name.casefold(): name for name in selections}
+        if {name.casefold() for name in selections} != set(attribute_names):
+            raise RowError('attributes', 'Use the same attribute names for all variants of this product.')
+        selections = {attribute_names[name.casefold()]: choice for name, choice in selections.items()}
         combination = tuple(sorted((k.casefold(), v.casefold()) for k, v in selections.items()))
         if combination in combinations:
-            raise RowError('attributes', 'This color and size combination is repeated.')
+            raise RowError('attributes', 'This combination of attribute values is repeated.')
         combinations.add(combination)
         data = product_values(business_id, value, variant=True)
         validate(ProductVariantSerializer(data=data))

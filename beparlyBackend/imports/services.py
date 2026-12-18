@@ -9,7 +9,7 @@ from rest_framework.exceptions import ValidationError as SerializerError
 
 from accounts.models import Business, BusinessMember
 from accounts.team_policy import allows
-from .domain import RowError, apply, issues_for, path_key, phone_key, prepare, require
+from .domain import RowError, apply, has_attributes, issues_for, path_key, phone_key, prepare, require
 from .models import ImportItem, ImportSession
 from .schema import SPECS
 
@@ -53,7 +53,7 @@ def duplicate_keys(kind, rows):
         if kind in ('products', 'variants'):
             if v.get('sku'):
                 keys.append(('sku', v['sku']))
-            elif kind == 'products' and len(rows) == 1 and not (v.get('color') or v.get('size')):
+            elif kind == 'products' and len(rows) == 1 and not has_attributes(v):
                 keys.append(('product_name', v['name'].casefold()))
             if v.get('barcode'):
                 keys.append(('barcode', v['barcode'].casefold()))
@@ -134,7 +134,7 @@ def populate_preview(session, member, rows, selections):
     kind = session.kind
     groups = OrderedDict()
     variant_names = {row['values']['name'].casefold() for row in rows
-                     if kind == 'products' and (row['values'].get('color') or row['values'].get('size'))}
+                     if kind == 'products' and has_attributes(row['values'])}
     for row in rows:
         key = row['number']
         if kind == 'variants':

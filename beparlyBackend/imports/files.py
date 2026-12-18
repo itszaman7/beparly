@@ -12,6 +12,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 from .schema import MAX_BYTES, MAX_ROWS, SPECS
 
 MIME = {'csv': 'text/csv; charset=utf-8', 'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
+SAMPLE_PREFIX = '[Sample row] '
 
 
 def safe_text(value):
@@ -19,17 +20,22 @@ def safe_text(value):
     return "'" + value if value.lstrip().startswith(('=', '+', '-', '@', '\t', '\r')) else value
 
 
-def render_file(headers, rows, output, *, instructions=None, examples=None):
+def render_file(headers, rows, output, *, instructions=None, sample=None):
+    sample_row = [SAMPLE_PREFIX + str(sample[0]), *sample[1:]] if sample else None
     if output == 'csv':
         stream = StringIO(newline='')
         writer = csv.writer(stream)
         writer.writerow(headers)
+        if sample_row:
+            writer.writerow([safe_text(v) for v in sample_row])
         writer.writerows([[safe_text(v) for v in row] for row in rows])
         return b'\xef\xbb\xbf' + stream.getvalue().encode('utf-8')
     book = Workbook()
     sheet = book.active
     sheet.title = 'Data'
     sheet.append(headers)
+    if sample_row:
+        sheet.append([str(v) for v in sample_row])
     for row in rows:
         sheet.append([str(v if v is not None else '') for v in row])
     if instructions is not None:
@@ -37,11 +43,12 @@ def render_file(headers, rows, output, *, instructions=None, examples=None):
         guide.append(['Column', 'Required', 'Guidance'])
         for f in instructions:
             guide.append([f.get('header', f['key']), 'Yes' if f['required'] else 'No', f['help'] or f['label']])
-        guide.append(['Limits', '', '1,000 rows; 5 MB. Use plain values without formulas.'])
-        example = book.create_sheet('Examples')
-        example.append(headers)
-        for row in examples:
-            example.append([str(v if v is not None else '') for v in row])
+        guide.append(['Sample row', '', 'Start entering your records below the marked sample row. The importer skips it automatically.'])
+        guide.append(['Limits', '', '1,000 data rows; 5 MB. Use plain values without formulas.'])
+        if sample:
+            example = book.create_sheet('Examples')
+            example.append(headers)
+            example.append([str(v) for v in sample])
     for page in book:
         page.freeze_panes = 'A2'
         for cell in page[1]:
@@ -57,14 +64,18 @@ def render_file(headers, rows, output, *, instructions=None, examples=None):
         if page.title == 'Data':
             # Blank template input cells must preserve phone/SKU leading zeros too.
             for col in range(1, len(headers) + 1):
-                for row in range(2, MAX_ROWS + 2):
+                for row in range(2, MAX_ROWS + (3 if sample_row else 2)):
                     page.cell(row, col).number_format = '@'
+    if sample_row:
+        sheet.column_dimensions['A'].width = 34
+        for cell in sheet[2]:
+            cell.fill = PatternFill('solid', fgColor='E8F2F0')
     advanced = [i for i, f in enumerate(instructions or (), 1) if f.get('advanced')]
     if advanced:
         start, end = get_column_letter(advanced[0]), get_column_letter(advanced[-1])
         sheet.column_dimensions.group(start, end, outline_level=1, hidden=True)
         sheet.column_dimensions[get_column_letter(advanced[-1] + 1)].collapsed = True
-        guide.append(['More product fields', '', 'Expand the grouped columns on the Data sheet for units, tracking and stock location.'])
+        guide.append(['Optional fields', '', 'Expand the grouped columns on the Data sheet. Leave the attribute columns blank for regular products.'])
     stream = BytesIO()
     book.save(stream)
     return stream.getvalue()
@@ -139,6 +150,8 @@ def parse_file(upload, kind, *, detect_legacy=False):
     if kind == 'variants' and (not 1 <= len(attrs) <= 8 or any(not a.strip() or len(a) > 80 for a in attrs) or len({a.casefold() for a in attrs}) != len(attrs)):
         raise ValueError('Use one to eight unique attribute.<name> columns.')
     rows = []
+    sample_key = {'variants': 'product_sku', 'packaging': 'product_name'}.get(kind, 'name')
+    sample_found = False
     for number, raw in enumerate(records[1:], 2):
         if not any(str(v).strip() for v in raw):
             continue
@@ -147,6 +160,11 @@ def parse_file(upload, kind, *, detect_legacy=False):
         values = {h: str(raw[i]).strip() if i < len(raw) else '' for i, h in enumerate(headers) if h not in metadata}
         if not any(values.values()):
             continue
+        if values.get(sample_key, '').startswith(SAMPLE_PREFIX):
+            if sample_found:
+                raise ValueError('Keep only one marked sample row and enter your own records on separate rows.')
+            sample_found = True
+            continue
         if suffix == '.csv':
             # Undo only the export's formula-protection escape, never arbitrary quoting.
             values = {h: value[1:] if value.startswith("'") and value[1:].lstrip().startswith(('=', '+', '-', '@', '\t', '\r')) else value
@@ -154,9 +172,11 @@ def parse_file(upload, kind, *, detect_legacy=False):
         if any(value.startswith('=') for value in values.values()):
             raise ValueError(f'Row {number} contains a formula. Replace it with a plain value.')
         rows.append({'number': number, 'values': values})
-        if len(rows) > MAX_ROWS or number > MAX_ROWS + 1:
+        if len(rows) > MAX_ROWS or number > MAX_ROWS + 2:
             raise ValueError('A file can contain up to 1,000 rows. Split larger files.')
     if not rows:
+        if sample_found:
+            raise ValueError('Add your own records below the sample row before uploading.')
         raise ValueError('Add at least one data row below the headers.')
     headers = [h for h in headers if h not in metadata]
     if detect_legacy:
