@@ -6,7 +6,6 @@ from xml.etree.ElementTree import ParseError
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
-from openpyxl.utils.cell import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 
 from .schema import MAX_BYTES, MAX_ROWS, SPECS
@@ -70,12 +69,6 @@ def render_file(headers, rows, output, *, instructions=None, sample=None):
         sheet.column_dimensions['A'].width = 34
         for cell in sheet[2]:
             cell.fill = PatternFill('solid', fgColor='E8F2F0')
-    advanced = [i for i, f in enumerate(instructions or (), 1) if f.get('advanced')]
-    if advanced:
-        start, end = get_column_letter(advanced[0]), get_column_letter(advanced[-1])
-        sheet.column_dimensions.group(start, end, outline_level=1, hidden=True)
-        sheet.column_dimensions[get_column_letter(advanced[-1] + 1)].collapsed = True
-        guide.append(['Optional fields', '', 'Expand the grouped columns on the Data sheet. Leave the attribute columns blank for regular products.'])
     stream = BytesIO()
     book.save(stream)
     return stream.getvalue()

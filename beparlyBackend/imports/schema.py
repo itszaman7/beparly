@@ -21,7 +21,7 @@ OPENING = [
 ]
 ATTRIBUTE_PAIRS = tuple((f'attribute_{i}', f'attribute_value_{i}') for i in range(1, 9))
 OPTIONS = [
-    {**option, 'advanced': True}
+    option
     for i, (name, value) in enumerate(ATTRIBUTE_PAIRS, 1)
     for option in (
         field(name, f'Attribute {i}', help='Optional. Enter the attribute name, such as Storage.'),
@@ -39,7 +39,7 @@ PRODUCT_UPLOAD = [
     PRODUCT[0], field('category', 'Category', help='Enter the category name.'),
     PRICES[1], PRICES[0], OPENING[0], SUPPLIER, {**PRODUCT[1], 'required': False, 'example': ''},
     PRODUCT[2],
-    *[{**f, 'advanced': True} for f in [PRICES[2], *PRODUCT[4:6], *PRODUCT[9:], *OPENING[1:]]],
+    PRICES[2], *PRODUCT[4:6], *PRODUCT[9:], *OPENING[1:],
     *OPTIONS,
     {**PRODUCT[3], 'legacy': True},
 ]

@@ -81,6 +81,7 @@ class ImportTests(TestCase):
     def test_each_template_csv_and_excel_round_trip(self):
         for kind, spec in SPECS.items():
             fields = [field for field in spec['fields'] if not field.get('legacy')]
+            headings = [field['label' if spec.get('friendly') else 'key'] for field in fields]
             for output in ('xlsx', 'csv'):
                 with self.subTest(kind=kind, output=output):
                     template = self.client.get(self.root + f'templates/{kind}/?format={output}', **self.headers)
@@ -92,6 +93,8 @@ class ImportTests(TestCase):
                         self.assertEqual(book.sheetnames, ['Data', 'Instructions', 'Examples'])
                         data_sheet = book['Data']
                         self.assertEqual(data_sheet.cell(2, 1).number_format, '@')
+                        self.assertEqual([cell.value for cell in data_sheet[1]], headings)
+                        self.assertFalse(any(column.hidden for column in data_sheet.column_dimensions.values()))
                         self.assertTrue(data_sheet.cell(2, 1).value.startswith(SAMPLE_PREFIX))
                         for index, field in enumerate(fields, 1):
                             data_sheet.cell(3, index, field['example'])
@@ -102,6 +105,7 @@ class ImportTests(TestCase):
                         text = template.content.decode('utf-8-sig')
                         downloaded = list(csv.reader(StringIO(text)))
                         self.assertEqual(len(downloaded), 2)
+                        self.assertEqual(downloaded[0], headings)
                         self.assertTrue(downloaded[1][0].startswith(SAMPLE_PREFIX))
                         stream = StringIO(text, newline='')
                         stream.seek(0, 2)
