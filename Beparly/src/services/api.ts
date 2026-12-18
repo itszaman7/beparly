@@ -47,6 +47,7 @@ export type StockLocation = {
 export type LocationInput = { name: string; type: StockLocation['type']; address: string };
 export type Category = { id: string; name: string; parent: string | null; is_active: boolean };
 export type Product = {
+  supplier?: { id: string; name: string };
   id: string; name: string; product_type: 'simple' | 'variant'; variant_count?: number; description: string; specifications?: Record<string, string>; sku: string; barcode: string;
   category: string | null; base_unit: string; purchase_price: string | null;
   retail_price: string | null; wholesale_price: string | null; image_url: string | null;
@@ -259,6 +260,8 @@ export const api = {
   importSessions: (token: string, businessId: number) => request<{ sessions: import('@/features/imports/types').ImportSummary[] }>(`businesses/${businessId}/imports/`, 'GET', undefined, token),
   importSession: (token: string, businessId: number, id: string, page = 1) => request<import('@/features/imports/types').ImportSession>(`businesses/${businessId}/imports/${id}/?page=${page}`, 'GET', undefined, token),
   processImport: (token: string, businessId: number, id: string, approvedContacts: string[]) => request<import('@/features/imports/types').ImportSession>(`businesses/${businessId}/imports/${id}/process/`, 'POST', { approved_contacts: approvedContacts }, token),
+  resolveImport: (token: string, businessId: number, id: string, position: number, field: string, value: string) =>
+    request<import('@/features/imports/types').ImportSession>(`businesses/${businessId}/imports/${id}/resolve/`, 'POST', { position, field, value }, token),
   importUrl: (businessId: number, suffix = '') => `${apiBaseUrl()}/api/v1/businesses/${businessId}/imports/${suffix}`,
   media: (token: string, businessId: number, page = 1) =>
     request<{ images: MediaImage[]; next_page: number | null }>(`businesses/${businessId}/media/?page=${page}`, 'GET', undefined, token),

@@ -27,27 +27,42 @@ function Action({ label, onPress, secondary = false, disabled = false, icon }: {
   </Pressable>;
 }
 
-function ReviewItem({ item, wide, approved, locked, onApprove, fields }: { item: ImportItem; wide: boolean; approved: boolean; locked: boolean; onApprove: () => void; fields: ImportType['fields'] }) {
+function approvalId(item: ImportItem) {
+  return item.contact?.id ?? item.review?.product?.id;
+}
+
+function ReviewItem({ item, wide, approved, locked, onApprove, onChoose, fields }: { item: ImportItem; wide: boolean; approved: boolean; locked: boolean; onApprove: () => void; onChoose: (field: string, value: string) => void; fields: ImportType['fields'] }) {
   const [expanded, setExpanded] = useState(false);
   const first = item.rows[0];
   const title = first.values.name || first.values.label || first.values.sku;
   const problem = item.status === 'rejected';
   const confirmation = item.status === 'confirmation';
+  const variantMatch = item.review?.product;
+  const matchIssue = item.issues.find(issue => issue.choices?.length);
   return <View style={[s.reviewItem, wide && s.tableRow]}>
     <View style={wide ? s.rowNumber : undefined}><Text style={s.caption}>{item.rows.length > 1 ? `Rows ${first.number}–${item.rows[item.rows.length - 1].number}` : `Row ${first.number}`}</Text></View>
     <View style={s.recordMain}>
       <Text style={s.recordTitle}>{title}</Text>
+      {item.rows.length > 1 && <Text style={s.caption}>{item.rows.length} variants</Text>}
       {!!first.values.sku && <Text style={s.caption}>SKU {first.values.sku}</Text>}
+      {!!item.review?.new_category && <Text style={s.caption}>New category · {item.review.new_category}</Text>}
+      {!!item.review?.new_supplier && <Text style={s.caption}>New supplier · {item.review.new_supplier}</Text>}
+      {(item.review?.stock ?? []).slice(0, expanded ? undefined : 2).map((stock, index) =>
+        <Text key={index} style={s.caption}>Opening stock · {stock.quantity} at {stock.location}</Text>)}
       {!!item.issues.length && <View style={s.issueBox}>{item.issues.slice(0, expanded ? undefined : 2).map((issue, index) => <Text key={index} style={s.issue}>
         {issue.row !== first.number ? `Row ${issue.row} · ` : ''}{issue.field === 'row' ? '' : `${fields.find(field => field.key === issue.field)?.label ?? issue.field.replaceAll('_', ' ')}: `}{issue.message}
       </Text>)}</View>}
-      {confirmation && item.contact && <View style={s.confirmBox}>
-        <Text style={s.recordTitle}>Existing contact: {item.contact.name}</Text>
-        <Text style={s.body}>{item.contact.phone} · {item.contact.is_customer ? 'Customer' : 'Supplier'}</Text>
-        <Text style={s.caption}>Keep their profile and add the {item.contact.is_customer ? 'supplier' : 'customer'} role.</Text>
+      {matchIssue && !locked && <View style={s.confirmBox}>
+        <Text style={s.recordTitle}>Choose the correct match</Text>
+        {matchIssue.choices?.map(choice => <Action key={choice.value} label={choice.label} secondary onPress={() => onChoose(matchIssue.field, choice.value)} />)}
+      </View>}
+      {confirmation && (item.contact || variantMatch) && <View style={s.confirmBox}>
+        <Text style={s.recordTitle}>{variantMatch ? variantMatch.name : item.contact?.name}</Text>
+        {item.contact && <Text style={s.body}>{item.contact.phone} · {item.contact.is_customer ? 'Customer' : 'Supplier'}</Text>}
+        <Text style={s.caption}>{variantMatch ? 'Add the new variants to this existing product.' : `Keep their profile and add the ${item.contact?.is_customer ? 'supplier' : 'customer'} role.`}</Text>
         <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: approved, disabled: locked }} disabled={locked} onPress={onApprove} style={s.checkAction}>
           <View style={[s.checkbox, approved && s.checkboxOn]}>{approved && <AppSymbol name="activate" size={17} color={p.surface} />}</View>
-          <Text style={s.checkLabel}>I approve adding this role</Text>
+          <Text style={s.checkLabel}>{variantMatch ? 'Add these variants' : 'Approve this role'}</Text>
         </Pressable>
       </View>}
       <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(v => !v)} style={s.detailsAction}>
@@ -55,7 +70,7 @@ function ReviewItem({ item, wide, approved, locked, onApprove, fields }: { item:
       </Pressable>
       {expanded && item.rows.map(row => <View key={row.number} style={s.details}>
         {item.rows.length > 1 && <Text style={s.recordTitle}>Row {row.number}</Text>}
-        {Object.entries(row.values).filter(([, value]) => value).map(([key, value]) => <View key={key} style={s.detailLine}><Text style={s.detailKey}>{key}</Text><Text style={s.detailValue}>{value}</Text></View>)}
+        {Object.entries(row.values).filter(([, value]) => value).map(([key, value]) => <View key={key} style={s.detailLine}><Text style={s.detailKey}>{fields.find(field => field.key === key)?.label ?? key.replaceAll('_', ' ')}</Text><Text style={s.detailValue}>{value}</Text></View>)}
       </View>)}
     </View>
     <View style={[s.badge, problem ? s.badgeError : confirmation ? s.badgeWarning : s.badgeSuccess]}><Text style={[s.badgeText, problem && s.issue]}>{statusLabels[item.status]}</Text></View>
@@ -160,7 +175,7 @@ function ImportWizard() {
     void run('Uploading and checking rows…', async (signal, active) => {
       const result = await uploadImport(token, businessId, kind, file, command.current, signal);
       if (!active()) return;
-      setCurrent(result); setApprovals(result.approved_contacts);
+      setKind(result.kind); setCurrent(result); setApprovals(result.approved_contacts);
       scroller.current?.scrollTo({ y: 0, animated: true });
     });
   }
@@ -199,11 +214,23 @@ function ImportWizard() {
     });
   }
 
+  function chooseMatch(position: number, field: string, value: string) {
+    if (!token || !businessId || !current) return;
+    void run('Checking match…', async (_signal, active) => {
+      const result = await api.resolveImport(token, businessId, current.id, position, field, value);
+      if (active()) {
+        setCurrent(result);
+        setApprovals(result.approved_contacts);
+      }
+    });
+  }
+
   const completed = current?.status === 'completed';
   const progress = current ? importProgress(current) : null;
   const step = current ? (completed ? 3 : 2) : selected ? 1 : 0;
-  const ready = current ? current.totals.ready + current.items.filter(item => item.status === 'confirmation' && item.contact && approvals.includes(item.contact.id)).reduce((n, item) => n + item.rows.length, 0) : 0;
   const approvalCount = approvals.length;
+  const newCategories = current?.additions?.new_category ?? [];
+  const newSuppliers = current?.additions?.new_supplier ?? [];
 
   return <SafeAreaView style={s.safe}>
     <View style={s.header}><View style={s.headerInner}>
@@ -238,17 +265,17 @@ function ImportWizard() {
             <Text style={s.heading}>{selected.label}</Text><Text style={s.body}>{selected.prerequisites}</Text>
             <Text style={s.caption}>Excel or UTF-8 CSV · Up to 1,000 rows · Maximum 5 MB</Text>
             <View style={s.subsection}><Text style={s.recordTitle}>1. Download and fill your template</Text>
-              <Text style={s.body}>In Excel, fill only the Data sheet. The other sheets explain the columns and show examples. Keep phone numbers, SKUs and barcodes as text.</Text>
+              <Text style={s.body}>Fill the Data sheet in Excel. Use the Examples sheet as a guide.</Text>
               <View style={s.actions}><Action label="Download Excel template" icon="reports" secondary disabled={!!busy} onPress={() => download('xlsx')} /><Action label="CSV template" secondary disabled={!!busy} onPress={() => download('csv')} /></View>
               <Pressable accessibilityRole="button" accessibilityState={{ expanded: showFields }} onPress={() => setShowFields(v => !v)} style={s.detailsAction}><Text style={s.link}>{showFields ? 'Hide columns' : 'View columns and required fields'}</Text><AppSymbol name={showFields ? 'up' : 'down'} size={16} color={p.primaryDeep} /></Pressable>
-              {showFields && <View style={s.details}>{selected.fields.map(field => <View style={s.fieldGuide} key={field.key}><Text style={s.recordTitle}>{field.label}{field.required ? ' *' : ''}</Text><Text style={s.caption}>{field.key}{field.help ? ` · ${field.help}` : ''}</Text></View>)}</View>}
+              {showFields && <View style={s.details}>{selected.fields.map(field => <View style={s.fieldGuide} key={field.key}><Text style={s.recordTitle}>{field.label}{field.required ? ' *' : ''}</Text>{field.help && <Text style={s.caption}>{field.help}</Text>}</View>)}</View>}
             </View>
             <View style={s.subsection}><Text style={s.recordTitle}>2. Upload your completed file</Text><Text style={s.body}>Valid rows can be imported even if other rows need correction. Existing records stay protected.</Text>
               {file ? <View style={s.fileBox}><AppSymbol name="attachFile" size={24} color={p.primaryDeep} /><View style={s.flex}><Text style={s.recordTitle}>{file.name}</Text><Text style={s.caption}>{file.size ? `${Math.ceil(file.size / 1024)} KB · ` : ''}Ready to check</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Remove selected file" disabled={!!busy} onPress={() => setFile(null)} style={s.back}><AppSymbol name="close" size={20} color={p.secondary} /></Pressable></View> : null}
               <View style={s.actions}><Action label={file ? 'Replace file' : 'Choose completed file'} icon="attachFile" secondary disabled={!!busy} onPress={pick} />{file && <Action label="Upload & review" disabled={!!busy} onPress={upload} />}</View>
             </View>
           </View>}
-          {!!recent.length && <View style={s.card}><Text style={s.heading}>Recent imports</Text><Text style={s.body}>Resume an interrupted import or open its results.</Text>{recent.map(item => <Pressable accessibilityRole="button" key={item.id} disabled={!!busy} onPress={() => open(item)} style={s.recentRow}><View style={s.flex}><Text style={s.recordTitle}>{item.filename}</Text><Text style={s.caption}>{types.find(type => type.kind === item.kind)?.label} · {new Date(item.created_at).toLocaleDateString()} · {item.status === 'completed' ? 'Completed' : item.status === 'review' ? 'Ready for review' : 'Paused / in progress'}</Text></View><AppSymbol name="chevron" size={20} color={p.primaryDeep} /></Pressable>)}</View>}
+            {!!recent.length && <View style={s.card}><Text style={s.heading}>Recent imports</Text><Text style={s.body}>Resume an interrupted import or open its results.</Text>{recent.map(item => <Pressable accessibilityRole="button" key={item.id} disabled={!!busy} onPress={() => open(item)} style={s.recentRow}><View style={s.flex}><Text style={s.recordTitle}>{item.filename}</Text><Text style={s.caption}>{types.find(type => type.kind === item.kind)?.label ?? 'Products'} · {new Date(item.created_at).toLocaleDateString()} · {item.status === 'completed' ? 'Completed' : item.status === 'review' ? 'Ready for review' : 'Paused / in progress'}</Text></View><AppSymbol name="chevron" size={20} color={p.primaryDeep} /></Pressable>)}</View>}
         </> : <>
           <View style={s.card}><View style={s.actions}><View style={s.flex}><Text style={s.heading}>{completed ? 'Import results' : current.status === 'importing' ? 'Continue your import' : 'Review your file'}</Text><Text style={s.body}>{current.filename}</Text></View>{!busy && !completed && <Action label="Use another file" secondary onPress={reset} />}</View>
             <View style={s.stats}>{([
@@ -256,17 +283,27 @@ function ImportWizard() {
               ['Needs correction', current.totals.rejected, p.orangeSoft], ['Created', current.totals.created, p.primarySoft], ['Roles added', current.totals.role_added, p.blueSoft],
             ] as const).filter(([, count]) => count > 0).map(([label, count, color]) => <View key={label} style={[s.stat, { backgroundColor: color }]}><Text style={s.statNumber}>{count}</Text><Text style={s.caption}>{label}</Text></View>)}</View>
             {current.status !== 'review' && progress && <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: progress.total, now: progress.finished }}><View style={s.progressTrack}><View style={[s.progressFill, { width: `${progress.percent}%` }]} /></View><Text style={s.caption}>{progress.finished} of {progress.total} rows processed</Text></View>}
-            {!completed && <><Text style={s.body}>Review corrections and contact matches below. Only approved role additions will be applied. Other valid rows can be imported now.</Text>
-              {current.totals.confirmation > 0 && <Text style={s.caption}>{approvalCount} contact role addition{approvalCount === 1 ? '' : 's'} approved. Check all pages before importing.</Text>}
-              <Action label={current.status === 'importing' ? 'Resume import' : `Import valid rows (${current.totals.ready} ready${approvalCount ? ` + ${approvalCount} role additions` : ''})`} disabled={!!busy || (!current.totals.ready && !approvalCount)} onPress={process} />
-              {!ready && !current.totals.confirmation && <Text style={s.caption}>No valid rows remain. Download the errors and correct your file.</Text>}
+            {!completed && <><Text style={s.body}>Choose or confirm matches where prompted. You can import ready rows and correct the rest later.</Text>
+              {current.totals.confirmation > 0 && <Text style={s.caption}>{approvalCount} approved match{approvalCount === 1 ? '' : 'es'}.</Text>}
+              {(newCategories.length > 0 || newSuppliers.length > 0) && <View style={s.confirmBox}>
+                <Text style={s.recordTitle}>Also created when you import</Text>
+                {newCategories.length > 0 && <Text style={s.body}>Categories · {newCategories.slice(0, 3).join(', ')}{newCategories.length > 3 ? ` and ${newCategories.length - 3} more` : ''}</Text>}
+                {newSuppliers.length > 0 && <Text style={s.body}>Suppliers · {newSuppliers.slice(0, 3).join(', ')}{newSuppliers.length > 3 ? ` and ${newSuppliers.length - 3} more` : ''}</Text>}
+              </View>}
+              <Action label={current.status === 'importing' ? 'Resume import' : 'Import valid rows'} disabled={!!busy || (!current.totals.ready && !approvalCount)} onPress={process} />
             </>}
             {completed && <View style={s.actions}><Action label="View records" icon="chevron" onPress={() => router.push(destinations[current.kind] as Href)} /><Action label="Import another file" secondary onPress={reset} /></View>}
-            {current.totals.rejected > 0 && <View style={s.subsection}><Text style={s.recordTitle}>Correct the rejected rows</Text><Text style={s.body}>Download the error file, fix the listed fields, remove the source_row and error columns, and upload it again. Successful rows are excluded.</Text><View style={s.actions}><Action label="Download errors · Excel" secondary disabled={!!busy} onPress={() => download('xlsx', true)} /><Action label="CSV" secondary disabled={!!busy} onPress={() => download('csv', true)} /></View></View>}
+            {current.totals.rejected > 0 && <View style={s.subsection}><Text style={s.recordTitle}>Correct the rejected rows</Text><Text style={s.body}>Download the rejected rows, fix the listed fields, and upload the corrected file again.</Text><View style={s.actions}><Action label="Download errors · Excel" secondary disabled={!!busy} onPress={() => download('xlsx', true)} /><Action label="CSV" secondary disabled={!!busy} onPress={() => download('csv', true)} /></View></View>}
           </View>
           <View style={s.review}><Text style={s.heading}>{completed ? 'Row results' : 'Review rows'}</Text><Text style={s.caption}>Corrections first, then confirmations and valid records.</Text>
             {wide && <View style={s.tableHeader}><Text style={[s.caption, s.rowNumber]}>SOURCE</Text><Text style={[s.caption, s.flex]}>RECORD & DETAILS</Text><Text style={[s.caption, { width: 150 }]}>STATUS</Text></View>}
-            {current.items.map(item => <ReviewItem key={item.position} fields={selected?.fields ?? []} item={item} wide={wide} approved={!!item.contact && approvals.includes(item.contact.id)} locked={!!busy || current.status !== 'review'} onApprove={() => { if (item.contact) { const id = item.contact.id; setApprovals(previous => previous.includes(id) ? previous.filter(value => value !== id) : [...previous, id]); } }} />)}
+            {current.items.map(item => {
+              const id = approvalId(item);
+              return <ReviewItem key={item.position} fields={selected?.fields ?? []} item={item} wide={wide}
+                approved={!!id && approvals.includes(id)} locked={!!busy || current.status !== 'review'}
+                onChoose={(field, value) => chooseMatch(item.position, field, value)}
+                onApprove={() => { if (id) setApprovals(previous => previous.includes(id) ? previous.filter(value => value !== id) : [...previous, id]); }} />;
+            })}
             {current.pages > 1 && <View style={s.pagination}><Action label="Previous" secondary disabled={!!busy || current.page <= 1} onPress={() => page(current.page - 1)} /><Text style={s.caption}>Page {current.page} / {current.pages}</Text><Action label="Next" secondary disabled={!!busy || current.page >= current.pages} onPress={() => page(current.page + 1)} /></View>}
           </View>
         </>}

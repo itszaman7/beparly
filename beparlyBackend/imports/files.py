@@ -6,6 +6,7 @@ from xml.etree.ElementTree import ParseError
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
+from openpyxl.utils.cell import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 
 from .schema import MAX_BYTES, MAX_ROWS, SPECS
@@ -35,11 +36,12 @@ def render_file(headers, rows, output, *, instructions=None, examples=None):
         guide = book.create_sheet('Instructions')
         guide.append(['Column', 'Required', 'Guidance'])
         for f in instructions:
-            guide.append([f['key'], 'Yes' if f['required'] else 'No', f['help'] or f['label']])
-        guide.append(['Limits', '', '1,000 rows; 5 MB. No formulas. No stock or opening balances.'])
+            guide.append([f.get('header', f['key']), 'Yes' if f['required'] else 'No', f['help'] or f['label']])
+        guide.append(['Limits', '', '1,000 rows; 5 MB. Use plain values without formulas.'])
         example = book.create_sheet('Examples')
         example.append(headers)
-        example.append([str(v if v is not None else '') for v in examples])
+        for row in examples:
+            example.append([str(v if v is not None else '') for v in row])
     for page in book:
         page.freeze_panes = 'A2'
         for cell in page[1]:
@@ -57,12 +59,18 @@ def render_file(headers, rows, output, *, instructions=None, examples=None):
             for col in range(1, len(headers) + 1):
                 for row in range(2, MAX_ROWS + 2):
                     page.cell(row, col).number_format = '@'
+    advanced = [i for i, f in enumerate(instructions or (), 1) if f.get('advanced')]
+    if advanced:
+        start, end = get_column_letter(advanced[0]), get_column_letter(advanced[-1])
+        sheet.column_dimensions.group(start, end, outline_level=1, hidden=True)
+        sheet.column_dimensions[get_column_letter(advanced[-1] + 1)].collapsed = True
+        guide.append(['More product fields', '', 'Expand the grouped columns on the Data sheet for units, tracking and stock location.'])
     stream = BytesIO()
     book.save(stream)
     return stream.getvalue()
 
 
-def parse_file(upload, kind):
+def parse_file(upload, kind, *, detect_legacy=False):
     suffix = Path(upload.name).suffix.lower()
     if suffix not in ('.csv', '.xlsx'):
         raise ValueError('Choose an Excel (.xlsx) or UTF-8 CSV file.')
@@ -109,10 +117,21 @@ def parse_file(upload, kind):
         headers.pop()
     if not headers or len(headers) > 64 or len(set(headers)) != len(headers) or any(not h for h in headers):
         raise ValueError('Column headers must be nonempty and unique.')
+    if detect_legacy and kind == 'products' and any(h.casefold() in ('product_sku', 'parent sku') for h in headers):
+        kind = 'variants'
     fields = SPECS[kind]['fields']
-    allowed = {f['key'] for f in fields if not f['key'].startswith('attribute.')}
+    aliases = {value.casefold(): f['key'] for f in fields
+               for value in (f['key'], f['label']) if not f['key'].startswith('attribute.')}
+    if kind in ('products', 'variants'):
+        aliases['retail price'] = 'retail_price'
+    headers = [aliases.get(header.casefold(), header) for header in headers]
+    if len(headers) != len(set(headers)):
+        raise ValueError('Two columns refer to the same field. Keep only one.')
+    # Allow a corrected rejected-row export to be uploaded again with its notes.
+    metadata = {'source_row', 'error'} if headers[-2:] == ['source_row', 'error'] else set()
+    allowed = {f['key'] for f in fields if not f['key'].startswith('attribute.')} | metadata
     attrs = [h[10:] for h in headers if h.startswith('attribute.')]
-    if kind != 'variants' and attrs or any(h not in allowed and not (kind == 'variants' and h.startswith('attribute.')) for h in headers):
+    if (kind != 'variants' and attrs) or any(h not in allowed and not (kind == 'variants' and h.startswith('attribute.')) for h in headers):
         raise ValueError('Unrecognized columns. Keep the template column names unchanged.')
     required = {f['key'] for f in fields if f['required'] and not f['key'].startswith('attribute.')}
     if required - set(headers):
@@ -125,7 +144,9 @@ def parse_file(upload, kind):
             continue
         if len(raw) > len(headers) and any(str(v).strip() for v in raw[len(headers):]):
             raise ValueError(f'Row {number} has more values than column headers.')
-        values = {h: str(raw[i]).strip() if i < len(raw) else '' for i, h in enumerate(headers)}
+        values = {h: str(raw[i]).strip() if i < len(raw) else '' for i, h in enumerate(headers) if h not in metadata}
+        if not any(values.values()):
+            continue
         if suffix == '.csv':
             # Undo only the export's formula-protection escape, never arbitrary quoting.
             values = {h: value[1:] if value.startswith("'") and value[1:].lstrip().startswith(('=', '+', '-', '@', '\t', '\r')) else value
@@ -137,4 +158,7 @@ def parse_file(upload, kind):
             raise ValueError('A file can contain up to 1,000 rows. Split larger files.')
     if not rows:
         raise ValueError('Add at least one data row below the headers.')
+    headers = [h for h in headers if h not in metadata]
+    if detect_legacy:
+        return headers, rows, data, kind
     return headers, rows, data

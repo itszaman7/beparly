@@ -12,7 +12,7 @@ from .domain import RowError, require
 from .files import MIME, parse_file, render_file
 from .models import ImportSession
 from .schema import MAX_BYTES, MAX_ROWS, SPECS
-from .services import authorize_session, create_session, permitted_fields, process_batch, serialize
+from .services import authorize_session, create_session, permitted_fields, process_batch, resolve_choice, serialize
 
 
 class ImportNegotiation(DefaultContentNegotiation):
@@ -58,7 +58,7 @@ class ImportTypes(ImportView):
             return problem
         types = [{'kind': kind, 'label': spec['label'], 'description': spec['description'],
                   'prerequisites': spec['prerequisites'], 'fields': permitted_fields(kind, member)}
-                 for kind, spec in SPECS.items() if allows(member, spec['permission'])]
+                 for kind, spec in SPECS.items() if kind != 'variants' and allows(member, spec['permission'])]
         return JsonResponse({'types': types, 'max_rows': MAX_ROWS, 'max_bytes': MAX_BYTES})
 
 
@@ -82,8 +82,19 @@ class ImportTemplate(ImportView):
         if output not in MIME:
             raise ValueError('Choose xlsx or csv.')
         fields = permitted_fields(kind, member)
-        headers = [f['key'] for f in fields]
-        data = render_file(headers, [], output, instructions=fields, examples=[f['example'] for f in fields])
+        fields = [{**f, 'header': f['label'] if SPECS[kind].get('friendly') else f['key']} for f in fields]
+        headers = [f['header'] for f in fields]
+        examples = [{f['key']: f['example'] for f in fields}]
+        if kind == 'products':
+            examples.extend([
+                {'name': 'Phone case', 'category': 'Accessories', 'color': 'Black', 'retail_price': '350',
+                 'purchase_price': '200', 'opening_quantity': '5', 'supplier': 'Rahman Traders'},
+                {'name': 'Phone case', 'category': 'Accessories', 'color': 'Blue', 'retail_price': '350'},
+            ])
+        elif kind == 'categories':
+            examples.append({'name': 'Basmati', 'parent_name': 'Rice'})
+        data = render_file(headers, [], output, instructions=fields,
+                           examples=[[row.get(f['key'], '') for f in fields] for row in examples])
         return attachment(data, f'{kind}-template', output)
 
 
@@ -114,7 +125,8 @@ class ImportSessions(ImportView):
             command_id = uuid.UUID(request.headers.get('X-Command-ID', ''))
         except ValueError:
             raise ValueError('Send a valid X-Command-ID.')
-        headers, rows, raw = parse_file(upload, kind)
+        headers, rows, raw, kind = parse_file(upload, kind, detect_legacy=True)
+        require(member, SPECS[kind]['permission'])
         session = create_session(member, kind, upload.name, headers, rows, raw, command_id)
         return JsonResponse(serialize(session), status=201)
 
@@ -145,6 +157,21 @@ class ImportProcess(ImportView):
             raise ValueError('Send contact confirmations as an object.')
         session = process_batch(session, member, request.data.get('approved_contacts', []))
         return JsonResponse(serialize(session))
+
+
+class ImportResolve(ImportView):
+    def post(self, request, business_id, session_id):
+        member, problem = self.member(request, business_id)
+        if problem:
+            return problem
+        session = self.session(member, session_id)
+        if not session:
+            return error('not_found', 'Import session not found.', 404)
+        if not isinstance(request.data, dict):
+            raise ValueError('Choose a match shown in review.')
+        result = resolve_choice(session, member, request.data.get('position'),
+                                request.data.get('field'), request.data.get('value'))
+        return JsonResponse(serialize(result))
 
 
 class ImportErrors(ImportView):

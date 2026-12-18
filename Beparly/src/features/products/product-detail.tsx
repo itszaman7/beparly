@@ -68,6 +68,7 @@ export function ProductDetailScreen() {
   const { session } = useAuth();
   const token = session?.token;
   const businessId = session?.account?.business.id;
+  const userId = session?.user.id ?? 0;
   const [product, setProduct] = useState<Product | null>(null);
   const [variants, setVariants] = useState<Variant[]>([]);
   const [stock, setStock] = useState<StockSummary | null>(null);
@@ -94,7 +95,7 @@ export function ProductDetailScreen() {
       setVariants(result.variants ?? []);
       setStock(result.stock);
       if (result.product.product_type === 'simple') for (const location of result.stock.locations) {
-        await cacheConfirmedStock(session?.user.id ?? 0, businessId, id, undefined, location.id, undefined, location.quantity);
+        await cacheConfirmedStock(userId, businessId, id, undefined, location.id, undefined, location.quantity);
       }
       setError('');
       const [categoryResult, locationResult, unitResult, auditResult, batchResult] = await Promise.allSettled([
@@ -110,14 +111,14 @@ export function ProductDetailScreen() {
       if (batchResult.status === 'fulfilled') {
         setBatches(batchResult.value.batches);
         if (result.product.product_type === 'simple') for (const batch of batchResult.value.batches) if (batch.location_id !== null) {
-          await cacheConfirmedStock(session?.user.id ?? 0, businessId, id, undefined, batch.location_id, batch.id, batch.physical);
+          await cacheConfirmedStock(userId, businessId, id, undefined, batch.location_id, batch.id, batch.physical);
         }
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not load product.');
       toast.error('Could not load product.');
     } finally { setLoading(false); }
-  }, [token, businessId, id, session?.user.id]);
+  }, [token, businessId, id, userId]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   const categoryPath = (() => {
@@ -199,6 +200,7 @@ export function ProductDetailScreen() {
           <Section icon="products" title="Product overview" onHelp={setHelp} help="This is the shared product. Each variant has its own attributes, prices and stock.">
             <View style={styles.infoGrid}>
               <Info label="Category" value={categoryPath} wide />
+              {product.supplier && <Info label="Supplier" value={product.supplier.name} wide />}
               <Info label="Variants" value={String(variants.length)} />
               {product.barcode ? <Info label="Product barcode" value={product.barcode} /> : null}
               {Object.entries(product.specifications ?? {}).map(([label, value]) => <Info key={label} label={label} value={value} />)}
@@ -236,6 +238,7 @@ export function ProductDetailScreen() {
         <Section icon="products" title="Product overview" onHelp={setHelp}>
           <View style={styles.infoGrid}>
             <Info label="Category" value={categoryPath} wide />
+            {product.supplier && <Info label="Supplier" value={product.supplier.name} wide />}
             <Info label="Stock counted in" value={product.base_unit} />
             <Info label="Tracking" value={trackingLabel[product.tracking_mode]} />
             {product.barcode ? <Info label="Barcode" value={product.barcode} wide /> : null}

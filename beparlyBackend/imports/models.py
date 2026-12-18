@@ -31,6 +31,7 @@ class ImportItem(models.Model):
     status = models.CharField(max_length=16, default='ready')
     issues = models.JSONField(default=list)
     contact = models.JSONField(null=True, blank=True)
+    review = models.JSONField(default=dict, blank=True)
     result_ids = models.JSONField(default=list)
 
     class Meta:

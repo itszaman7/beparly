@@ -575,6 +575,8 @@ class ProductDetailView(APIView):
             return error('not_found', 'Product not found.', 404)
         from stockkeeper.services import stock_summary
         result = {'product': ProductSerializer(product).data, 'stock': stock_summary(product)}
+        if product.supplier_id and allows(request.catalog_member, 'contacts.supplier_view'):
+            result['product']['supplier'] = {'id': str(product.supplier_id), 'name': product.supplier.name}
         if product.product_type == 'variant':
             result['variants'] = ProductVariantSerializer(product.variants.filter(is_default=False), many=True).data
         return catalog_response(request, business_id, result)

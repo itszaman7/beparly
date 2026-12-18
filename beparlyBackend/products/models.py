@@ -51,6 +51,8 @@ class Product(models.Model):
     sku = models.CharField(max_length=64)
     barcode = models.CharField(max_length=100, blank=True)
     category = models.ForeignKey(Category, null=True, blank=True, on_delete=models.PROTECT, related_name='products')
+    supplier = models.ForeignKey('accounting.Contact', null=True, blank=True, on_delete=models.PROTECT,
+                                 related_name='supplied_products')
     base_unit = models.CharField(max_length=40, default='Piece')
     purchase_price = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     retail_price = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
@@ -73,6 +75,8 @@ class Product(models.Model):
     def clean(self):
         if self.category_id and self.category.business_id != self.business_id:
             raise ValidationError({'category': 'Category belongs to another business.'})
+        if self.supplier_id and (self.supplier.business_id != self.business_id or not self.supplier.is_supplier):
+            raise ValidationError({'supplier': 'Choose a supplier in this business.'})
 
     def save(self, *args, **kwargs):
         creating = self._state.adding
