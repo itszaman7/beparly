@@ -72,7 +72,7 @@ def credit_sale(sale, actor, command_id, data):
     from .services import SaleError, _line_net_amount, _returned_cost_portions, sale_net_total
     Business.objects.select_for_update().get(pk=sale.business_id)
     sale = Sale.objects.select_for_update().get(pk=sale.pk)
-    if not isinstance(data, dict) or set(data) - {'reason', 'lines', 'credit_delivery_fee'}:
+    if not isinstance(data, dict) or set(data) - {'reason', 'lines', 'credit_delivery_fee', 'credit_service'}:
         raise SaleError('Send a credit reason, sale items, and optional delivery credit.')
     fingerprint = _digest(data)
     prior = SaleReturn.objects.filter(sale=sale, command_id=command_id).first()
@@ -91,6 +91,11 @@ def credit_sale(sale, actor, command_id, data):
     credit_delivery = data.get('credit_delivery_fee', False)
     if not isinstance(credit_delivery, bool):
         raise SaleError('Choose whether the delivery charge is credited.')
+    credit_service = data.get('credit_service', False)
+    if not isinstance(credit_service, bool) or credit_service != bool(sale.service_title):
+        raise SaleError('Choose the credit action for this sale type.')
+    if credit_service and (raw_lines or credit_delivery):
+        raise SaleError('Credit the service bill without goods or delivery charges.')
     prior_delivery = sum((row.delivery_credit for row in sale.returns.all()), Decimal('0'))
     delivery_credit = sale.delivery_fee - prior_delivery if credit_delivery else Decimal('0')
     if credit_delivery and delivery_credit <= 0:
@@ -98,7 +103,7 @@ def credit_sale(sale, actor, command_id, data):
     sale_lines = list(sale.lines.order_by('pk'))
     indexed = {str(line.pk): line for line in sale_lines}
     prepared, seen = [], set()
-    product_credit = Decimal('0')
+    sale_credit = sale_net_total(sale) if credit_service else Decimal('0')
     for item in raw_lines:
         if not isinstance(item, dict) or set(item) != {'line_id', 'quantity'}:
             raise SaleError('Choose a sale line and credit quantity.')
@@ -128,9 +133,11 @@ def credit_sale(sale, actor, command_id, data):
         portions = _returned_cost_portions(line, previous_base, base)
         cost = sum((part * unit_cost for part, unit_cost in portions), Decimal('0')).quantize(Decimal('0.0000001'))
         prepared.append((line, quantity, credited, cost, portions))
-        product_credit += credited
-    total_credit = product_credit + delivery_credit
+        sale_credit += credited
+    total_credit = sale_credit + delivery_credit
     if total_credit <= 0:
+        if credit_service:
+            raise SaleError('This service bill has already been credited.')
         raise SaleError('Select goods or a delivery charge to credit.')
     due = max(Decimal('0'), sale_net_total(sale) - sale.paid)
     due_reduction = min(due, total_credit)
@@ -138,8 +145,8 @@ def credit_sale(sale, actor, command_id, data):
     setup_business(sale.business)
     party = ensure_party_accounts(sale.customer)
     lines = []
-    if product_credit:
-        lines.append(dr(sale.income_category.ledger_account, product_credit))
+    if sale_credit:
+        lines.append(dr(sale.income_category.ledger_account, sale_credit))
     if delivery_credit:
         lines.append(dr(ledger(sale.business, 'DELIVERY_INCOME'), delivery_credit))
     if due_reduction:

@@ -23,6 +23,7 @@ class Sale(models.Model):
     request_hash = models.CharField(max_length=64, blank=True)
     quotation = models.OneToOneField('Quotation', null=True, blank=True, on_delete=models.PROTECT, related_name='completed_sale')
     mode = models.CharField(max_length=12, choices=[('quick', 'Quick sale'), ('manual', 'Manual sale')])
+    service_title = models.CharField(max_length=180, blank=True, default='')
     price_tier = models.CharField(max_length=12, choices=[('retail', 'Retail'), ('wholesale', 'Wholesale')])
     status = models.CharField(max_length=12, default='completed')
     cancellation_reason = models.CharField(max_length=240, blank=True)
@@ -68,6 +69,16 @@ class SaleLine(models.Model):
     line_total = models.DecimalField(max_digits=18, decimal_places=2)
     inventory_cost = models.DecimalField(max_digits=22, decimal_places=7)
     cost_layers = models.JSONField(default=list)
+
+
+class ServiceCharge(models.Model):
+    sale = models.ForeignKey(Sale, on_delete=models.PROTECT, related_name='service_charges')
+    description = models.CharField(max_length=180)
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+
+    class Meta:
+        ordering = ['pk']
+        constraints = [models.CheckConstraint(condition=Q(amount__gte=0), name='service_charge_nonnegative')]
 
 
 class AppendOnlySaleEvent(models.Model):

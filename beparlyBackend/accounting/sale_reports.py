@@ -20,7 +20,7 @@ from .views import owner, parse_date
 def sale_preview(sale):
     lines = list(sale.lines.all())
     return {
-        'sale_id': str(sale.pk), 'sale_number': sale.invoice_number,
+        'sale_id': str(sale.pk), 'sale_number': sale.invoice_number, 'service_title': sale.service_title,
         'customer_id': str(sale.customer_id) if sale.customer_id else None,
         'customer_name': sale.customer_name_snapshot or (sale.customer.name if sale.customer else 'Walk-in customer'),
         'products': [{'name': line.product_name, 'variant': line.variant_name,

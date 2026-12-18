@@ -19,7 +19,7 @@ export function SaleLink({ sale, compact = false }: { sale: ReportSalePreview; c
     <View style={styles.heading}><Text style={styles.link}>Sale {sale.sale_number} →</Text>
       {!compact && <Text style={styles.amount}>{formatBdt(sale.sale_total)}</Text>}</View>
     <Text style={styles.customer}>Customer: {sale.customer_name}</Text>
-    <Text style={styles.products} numberOfLines={compact ? 2 : 3}>Products: {products || 'No products recorded'}{sale.product_count > sale.products.length ? `, +${sale.product_count - sale.products.length} more` : ''}</Text>
+    <Text style={styles.products} numberOfLines={compact ? 2 : 3}>{sale.service_title || ('Products: ' + (products || 'No products recorded') + (sale.product_count > sale.products.length ? `, +${sale.product_count - sale.products.length} more` : ''))}</Text>
     {!compact && <Text style={styles.meta}>{[sale.posted_date ? `Posted ${sale.posted_date}` : '', sale.invoice_date ? `Invoice ${sale.invoice_date}` : '', sale.sale_status].filter(Boolean).join(' · ')}</Text>}
   </Pressable>;
 }

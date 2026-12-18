@@ -7,7 +7,7 @@ import { useAuth } from '@/features/auth/auth-context';
 import { api } from '@/services/api';
 
 type Kind = 'sale' | 'purchase';
-type Row = { id: string; status: string; number?: string; invoice_number?: string };
+type Row = { id: string; status: string; number?: string; invoice_number?: string; service_title?: string };
 const commandId = () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {
   const n = Math.floor(Math.random() * 16);
   return (char === 'x' ? n : (n & 3) | 8).toString(16);
@@ -96,10 +96,10 @@ export function SelectionToolbar({ type, rows, selected, selecting, limitReached
       <View style={styles.backdrop}><View style={styles.sheet}>
         <Text style={styles.title}>{selected.length} selected · Actions</Text>
         {one && type === 'sale' && <Action icon={FileText} label="View sale" onPress={() => go(`/sales/${one.id}/details`)} />}
-        {type === 'sale' ? <><Action icon={Printer} label="Print invoices" onPress={() => print('invoice')} /><Action icon={Printer} label="Print Delivery Challans" onPress={() => print('challan')} /><Action icon={Printer} label="Print labels" onPress={() => print('label')} /></>
+        {type === 'sale' ? <><Action icon={Printer} label="Print invoices" onPress={() => print('invoice')} />{!picked.some(row => row.service_title) && <><Action icon={Printer} label="Print Delivery Challans" onPress={() => print('challan')} /><Action icon={Printer} label="Print labels" onPress={() => print('label')} /></>}</>
           : <Action icon={Printer} label="Print internal purchase summaries" onPress={() => print('summary')} />}
         <Action icon={StickyNote} label="Add note" onPress={() => { setIssue(''); setActionsOpen(false); setNoteOpen(true); }} />
-        {one && type === 'sale' && one.status === 'completed' && <Action icon={RotateCcw} label="Return / Refund" onPress={() => go(`/sales/${one.id}/return`)} />}
+        {one && type === 'sale' && one.status === 'completed' && <Action icon={RotateCcw} label={one.service_title ? 'Credit / Refund' : 'Return / Refund'} onPress={() => go(`/sales/${one.id}/return`)} />}
         {one && type === 'sale' && one.status === 'draft' && session?.account?.role === 'owner' && <Action icon={X} label="Cancel draft" onPress={() => go(`/sales/${one.id}/details?action=cancel`)} />}
         {one && type === 'purchase' && one.status === 'draft' && <Action icon={Pencil} label="Edit draft" onPress={() => go(`/purchases/${one.id}/edit`)} />}
         {one && type === 'purchase' && one.status !== 'cancelled' && <Action icon={X} label="Cancel purchase" onPress={() => go(`/purchases/${one.id}?action=cancel`)} />}

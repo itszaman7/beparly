@@ -12,6 +12,7 @@ import { BarcodeScanner } from '@/features/sales/barcode-scanner';
 import { palette, spacing } from '@/constants/design-system';
 import { useAuth } from '@/features/auth/auth-context';
 import { CheckoutCommand, CheckoutPayload, isUnresolved } from '@/features/sales/checkout-command';
+import { parseServiceAmount, serviceMoney, serviceTotals } from '@/features/sales/service-charges';
 import { checkoutAccounts } from '@/features/sales/checkout-accounts';
 import { commandHash, preparedCommand } from '@/features/sales/checkout-command-factory';
 import { loadCheckoutCommand, prepareCheckoutCommand, saveCheckoutCommand } from '@/features/sales/checkout-command-store';
@@ -36,6 +37,11 @@ export default function NewSale() {
   const canDiscount = !permissionedCheckout || grants.includes('sales.discount');
   const canOverridePrice = session?.account?.role === 'owner' || grants.includes('sales.price_override');
   const params = useLocalSearchParams<{ mode?: string; scan?: string; camera?: string }>();
+  const isService = params.mode === 'service';
+  const [serviceTitle, setServiceTitle] = useState('');
+  const [flatCharge, setFlatCharge] = useState('');
+  const [charges, setCharges] = useState<{ id: number; description: string; amount: string }[]>([]);
+  const nextChargeId = useRef(0);
   const mode = params.mode === 'manual' ? 'manual' : 'quick';
   const [step, setStep] = useState<SaleStep>('catalog');
   const [products, setProducts] = useState<Product[]>([]);
@@ -114,7 +120,7 @@ export default function NewSale() {
   }, [businessId, commandScope, session?.account, session?.user.id]);
 
   useEffect(() => {
-    if (restoringCommand || pending || storageFailure || step !== 'catalog') return;
+    if (isService || restoringCommand || pending || storageFailure || step !== 'catalog') return;
     if (params.camera === '1' && !scanLaunchHandled.current) {
       const timer = setTimeout(() => { scanLaunchHandled.current = true; setCameraOpen(true); }, 0);
       return () => clearTimeout(timer);
@@ -123,7 +129,7 @@ export default function NewSale() {
       const timer = setTimeout(() => scanInput.current?.focus(), 100);
       return () => clearTimeout(timer);
     }
-  }, [params.camera, params.scan, pending, restoringCommand, step, storageFailure]);
+  }, [isService, params.camera, params.scan, pending, restoringCommand, step, storageFailure]);
 
   async function updateCommand(command: CheckoutCommand) {
     await saveCheckoutCommand(command);
@@ -184,7 +190,7 @@ export default function NewSale() {
   const refreshChoices = useCallback(async () => {
     if (!session || !businessId) return;
     try {
-      const [options, locationResult, categoryResult] = await Promise.all([api.salesOptions(session.token, businessId), api.locations(session.token, businessId), api.categories(session.token, businessId)]);
+      const [options, locationResult, categoryResult] = await Promise.all([api.salesOptions(session.token, businessId), api.locations(session.token, businessId), isService ? Promise.resolve({ categories: [] }) : api.categories(session.token, businessId)]);
       setContacts(options.contacts);
       const shopId = locationResult.assigned_shop_id === undefined
         ? session.account?.assigned_shop_id : locationResult.assigned_shop_id;
@@ -208,10 +214,11 @@ export default function NewSale() {
       setCatalogRefresh((current) => current + 1);
       setError('');
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not load sale options.'); }
-  }, [session, businessId, preferredShopId]);
+  }, [session, businessId, preferredShopId, isService]);
   useEffect(() => { const timeout = setTimeout(() => { void refreshChoices(); }, 0); return () => clearTimeout(timeout); }, [refreshChoices]);
 
   useEffect(() => {
+    if (isService) return;
     const requestId = ++catalogRequest.current;
     const timeout = setTimeout(() => {
       setProducts([]); setSearchProducts([]); setCatalogNextPage(null); setSearchNextPage(null);
@@ -226,10 +233,10 @@ export default function NewSale() {
         .finally(() => { if (catalogRequest.current === requestId) setCatalogLoading(false); });
     }, 0);
     return () => clearTimeout(timeout);
-  }, [session, businessId, locationId, sort, catalogRefresh]);
+  }, [session, businessId, locationId, sort, catalogRefresh, isService]);
 
   useEffect(() => {
-    if (!session || !businessId || !locationId || !query.trim()) return;
+    if (isService || !session || !businessId || !locationId || !query.trim()) return;
     let active = true;
     const timeout = setTimeout(() => {
       void api.products(session.token, businessId, { locationId, stock: 'in_stock', search: query.trim(), sort }).then(result => {
@@ -240,7 +247,7 @@ export default function NewSale() {
       }).catch(problem => { if (active) setError(problem instanceof Error ? problem.message : 'Product search failed.'); });
     }, 250);
     return () => { active = false; clearTimeout(timeout); };
-  }, [session, businessId, locationId, query, sort]);
+  }, [session, businessId, locationId, query, sort, isService]);
 
   async function loadMoreProducts() {
     if (!session || !businessId || !locationId || loadingMore) return;
@@ -279,13 +286,20 @@ export default function NewSale() {
     const price = (item: CatalogItem) => Number(sort === 'price_asc' || sort === 'price_desc' ? salePrice(item, tier) : 0);
     return sort === 'price_asc' ? price(a) - price(b) : price(b) - price(a);
   });
-  const subtotal = useMemo(() => catalogItems.reduce((sum, item) => {
+  const serviceRows = charges.length ? charges : [{ id: -1, description: 'Service charge', amount: flatCharge }];
+  const service = isService ? serviceTotals(serviceRows.map(row => row.amount), discount, discountType) : null;
+  const productSubtotal = useMemo(() => catalogItems.reduce((sum, item) => {
     const price = canOverridePrice && unitPrices[item.key]?.trim() ? unitPrices[item.key] : salePrice(item, tier);
     return sum + Number(price ?? 0) * (cart[item.key] ?? 0);
   }, 0), [catalogItems, cart, tier, canOverridePrice, unitPrices]);
-  const discountValue = discountType === 'percent' ? subtotal * Number(discount || 0) / 100 : Number(discount || 0);
-  const total = Math.max(0, subtotal - discountValue + Number(deliveryFee || 0));
-  const cartCount = Object.values(cart).reduce((sum, quantity) => sum + quantity, 0);
+  const subtotal = service ? Number(serviceMoney(service.subtotal)) : productSubtotal;
+  const discountValue = service ? Number(serviceMoney(service.reduction)) : discountType === 'percent' ? subtotal * Number(discount || 0) / 100 : Number(discount || 0);
+  const total = service ? Number(serviceMoney(service.total)) : Math.max(0, subtotal - discountValue + Number(deliveryFee || 0));
+  const cartCount = isService ? serviceRows.length : Object.values(cart).reduce((sum, quantity) => sum + quantity, 0);
+  const totalText = service ? serviceMoney(service.total) : total.toFixed(2);
+  const servicePaid = service ? parseServiceAmount(paid) ?? BigInt(0) : BigInt(0);
+  const remainingDue = service ? serviceMoney(service.total > servicePaid ? service.total - servicePaid : BigInt(0))
+    : Math.max(0, total - Number(paid || 0)).toFixed(2);
   const selectedCustomer = contacts.find((contact) => contact.id === customerId);
   const selectedLocation = locations.find((location) => location.id === locationId);
   const effectiveSaleLocation = selectedLocation;
@@ -342,6 +356,20 @@ export default function NewSale() {
     });
   }
 
+  function validateService() {
+    if (!service) return true;
+    if (!serviceTitle.trim()) { setError('Enter a service title.'); return false; }
+    if (serviceRows.some(row => !row.description.trim() || parseServiceAmount(row.amount) === null)) {
+      setError('Enter a description and a valid amount with up to two decimal places for every charge.');
+      return false;
+    }
+    if (service.subtotal <= BigInt(0) || service.subtotal >= BigInt('10000000000000000')) {
+      setError('Enter a positive service subtotal below ৳100,000,000,000,000.');
+      return false;
+    }
+    return true;
+  }
+
   async function submit() {
     if (submitting.current || restoringCommand || pending || storageFailure?.scope === commandScope) return;
     if (canOverridePrice && Object.entries(unitPrices).some(([key, value]) =>
@@ -351,10 +379,19 @@ export default function NewSale() {
       setError('Your role cannot post sales.');
       return;
     }
+    if (!validateService()) return;
+    if (service && !service.validDiscount) { setError('Enter a valid discount that leaves a positive service total.'); return; }
+    if (service && paymentMode === 'partial') {
+      const partial = parseServiceAmount(paid);
+      if (partial === null || partial <= BigInt(0) || partial >= service.total) {
+        setError('Enter a payment greater than zero and below the total.'); return;
+      }
+    }
     if (!paymentMode) { setError('Choose a payment type to continue.'); return; }
     if (!canTakePayment && paymentMode !== 'due') { setError('Your role can only record a sale as due.'); return; }
     if (!canDiscount && Number(discount || 0) !== 0) { setError('Your role cannot apply a discount.'); return; }
-    const paidAmount = paymentMode === 'full' ? total.toFixed(2) : (paymentMode === 'due' ? '0' : (paid.trim() || '0'));
+    const paidAmount = paymentMode === 'full' ? totalText : (paymentMode === 'due' ? '0' : (paid.trim() || '0'));
+    const hasDue = service ? (parseServiceAmount(paidAmount) ?? service.total) < service.total : Number(paidAmount) < total;
     const billingAddress = effectiveSaleLocation?.address?.trim() ?? '';
     if (!session || !businessId || !locationId) { setError('Choose a stock location to continue.'); return; }
     if (Number(paidAmount) > 0 && !selectedAccount) { setError('Choose a payment account to continue.'); return; }
@@ -362,19 +399,22 @@ export default function NewSale() {
     if (deliveryFee && (!/^\d+(?:\.\d{1,2})?$/.test(deliveryFee) || Number(deliveryFee) < 0)) { setError('Enter a valid delivery charge with up to two decimal places.'); return; }
     if (Number(deliveryFee || 0) > 0 && !deliveryAddress.trim()) { setError('Add the delivery address for this charge.'); return; }
     if (paymentMode !== 'full' && !customerId) { setError('Choose a registered customer for partial payment or due.'); return; }
-    if (Number(paidAmount) < total && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) { setError('Choose a due date.'); return; }
+    if (hasDue && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) { setError('Choose a due date.'); return; }
     setSaving(true); setError('');
     try {
       const payload: CheckoutPayload = {
         mode, price_tier: tier, location_id: locationId,
         ...(customerId ? { customer_id: customerId } : {}), paid: paidAmount,
-        ...(Number(paidAmount) < total ? { due_date: dueDate } : {}),
+        ...(hasDue ? { due_date: dueDate } : {}),
         ...(Number(paidAmount) > 0 && selectedAccount ? { account_id: selectedAccount.id } : {}),
         discount: discount || '0', discount_type: discountType,
         delivery_fee: deliveryFee.trim() || '0', delivery_address: deliveryAddress.trim(),
         billing_address: { text: billingAddress, location_id: String(locationId) },
         ...(saleSource.trim() ? { source: saleSource.trim() } : {}), ...(saleNotes.trim() ? { notes: saleNotes.trim() } : {}),
-        lines: catalogItems.filter((item) => cart[item.key] > 0).map((item) => ({
+        ...(isService ? { service_title: serviceTitle.trim(), service_charges: serviceRows.map(row => ({
+          description: row.description.trim(), amount: row.amount.trim(),
+        })) } : {}),
+        lines: isService ? [] : catalogItems.filter((item) => cart[item.key] > 0).map((item) => ({
           product_id: item.product.id, ...(item.variant ? { variant_id: item.variant.id } : {}),
           ...(item.unitId ? { unit_id: item.unitId } : {}), quantity: String(cart[item.key]),
           ...(canOverridePrice && unitPrices[item.key]?.trim() ? { unit_price: unitPrices[item.key].trim() } : {}),
@@ -440,8 +480,8 @@ export default function NewSale() {
           <AppSymbol name="back" size={21} color={palette.ink} />
         </Pressable>
         <View style={styles.headerTitles}>
-          <Text style={styles.eyebrow}>{step === 'catalog' ? (mode === 'quick' ? 'RETAIL SALE' : 'WHOLESALE SALE') : 'CHECKOUT'}</Text>
-          <Text style={styles.headerTitle}>{step === 'catalog' ? 'New sale' : 'Confirm sale'}</Text>
+          <Text style={styles.eyebrow}>{step === 'catalog' ? (isService ? 'SERVICE' : mode === 'quick' ? 'RETAIL SALE' : 'WHOLESALE SALE') : 'CHECKOUT'}</Text>
+          <Text style={styles.headerTitle}>{isService ? (step === 'catalog' ? 'New Service' : 'Confirm service') : (step === 'catalog' ? 'New sale' : 'Confirm sale')}</Text>
         </View>
         <View style={styles.headerBadge}><AppSymbol name={step === 'catalog' ? 'sale' : 'receipt'} size={20} color={palette.primaryDeep} /></View>
       </View>
@@ -454,6 +494,33 @@ export default function NewSale() {
             : <AppSymbol name={!assignedShopId && showLocationPicker ? 'up' : 'down'} size={18} color={palette.primaryDeep} />}
         </Pressable>
         {showLocationPicker ? <View style={styles.locationMenu}>{locations.map((location) => <Pressable key={location.id} onPress={() => { if (location.id !== locationId) { locationRef.current = location.id; catalogRequest.current += 1; setLocationId(location.id); setChosenAccount(undefined); setCart({}); setUnitPrices({}); setPinnedItems([]); setScannedItems([]); setProducts([]); setSearchProducts([]); setCatalogLoading(true); setError(''); } setShowLocationPicker(false); }} style={styles.locationOption}><View style={styles.locationOptionCopy}><Text style={styles.locationOptionName}>{location.name}</Text><Text style={styles.locationOptionMeta}>{location.type === 'warehouse' ? 'Warehouse' : 'Shop'}{location.is_default ? ' · Default' : ''}</Text></View>{location.id === locationId ? <AppSymbol name="activate" size={18} color={palette.primaryDeep} /> : null}</Pressable>)}</View> : null}
+        {isService ? <ScrollView style={styles.catalogScroll} contentContainerStyle={styles.confirmContent} keyboardShouldPersistTaps="handled">
+          <Text style={styles.fieldLabel}>Service title</Text>
+          <TextInput accessibilityLabel="Service title" value={serviceTitle} onChangeText={setServiceTitle} maxLength={180}
+            placeholder="e.g. Screen replacement" placeholderTextColor={palette.muted} style={styles.formInput} />
+          {charges.length === 0 ? <>
+            <Text style={styles.fieldLabel}>Flat charge</Text>
+            <TextInput accessibilityLabel="Flat charge" keyboardType="decimal-pad" value={flatCharge} onChangeText={setFlatCharge}
+              placeholder="৳0.00" placeholderTextColor={palette.muted} style={styles.formInput} maxLength={17} />
+          </> : charges.map((row, index) => <View key={row.id} style={styles.totalCard}>
+            <View style={styles.sectionHeading}><Text style={styles.fieldLabel}>Charge {index + 1}</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel={'Remove charge ' + (index + 1)}
+                onPress={() => setCharges(current => current.filter(item => item.id !== row.id))}
+                style={{ minHeight: 44, justifyContent: 'center' }}><Text style={styles.changeText}>Remove</Text></Pressable></View>
+            <TextInput accessibilityLabel={'Description for charge ' + (index + 1)} value={row.description} maxLength={180}
+              onChangeText={description => setCharges(current => current.map(item => item.id === row.id ? { ...item, description } : item))}
+              placeholder="Part or work done" placeholderTextColor={palette.muted} style={styles.formInput} />
+            <TextInput accessibilityLabel={'Amount for charge ' + (index + 1)} keyboardType="decimal-pad" value={row.amount} maxLength={17}
+              onChangeText={amount => setCharges(current => current.map(item => item.id === row.id ? { ...item, amount } : item))}
+              placeholder="৳0.00" placeholderTextColor={palette.muted} style={styles.formInput} />
+          </View>)}
+          {charges.length < 100 ? <Pressable accessibilityRole="button" style={[styles.addCustomerButton, { alignSelf: 'flex-start' }]}
+            onPress={() => {
+              const id = nextChargeId.current++;
+              setCharges(current => [...current, { id, description: '', amount: current.length ? '' : flatCharge }]);
+            }}><AppSymbol name="plus" size={18} color={palette.primaryDeep} />
+            <Text style={styles.changeText}>{charges.length ? 'Add charge' : 'Itemize charges'}</Text></Pressable> : <Text style={styles.muted}>Maximum 100 charges per service.</Text>}
+        </ScrollView> : <>
         <View style={styles.searchBox}>
           <AppSymbol name="products" size={18} color={palette.muted} />
           <TextInput value={query} onChangeText={setQuery} placeholder="Search products or SKU" placeholderTextColor={palette.muted} style={styles.searchInput} />
@@ -505,14 +572,15 @@ export default function NewSale() {
             </View> : null}
           </View> : null}
         </RefreshableScrollView>
-        {error ? <Text style={styles.error}>{error}</Text> : null}
+        </>}
+        {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
         {!keyboardVisible && <View style={styles.cartBar}>
-          <View style={styles.cartSummary}><View style={styles.cartCount}><Text style={styles.cartCountText}>{cartCount}</Text></View><View><Text style={styles.cartLabel}>{cartCount === 1 ? '1 item' : `${cartCount} items`}</Text><Text style={styles.cartTotal}>৳{subtotal.toFixed(2)}</Text></View></View>
-          <Pressable disabled={!cartCount} onPress={() => { setError(''); setStep('confirm'); }} style={[styles.nextButton, !cartCount && styles.buttonDisabled]}><Text style={styles.nextText}>Review sale</Text><AppSymbol name="chevron" size={18} color="white" /></Pressable>
+          <View style={styles.cartSummary}><View style={styles.cartCount}><Text style={styles.cartCountText}>{cartCount}</Text></View><View><Text style={styles.cartLabel}>{isService ? 'Subtotal' : cartCount === 1 ? '1 item' : `${cartCount} items`}</Text><Text style={styles.cartTotal}>৳{service ? serviceMoney(service.subtotal) : subtotal.toFixed(2)}</Text></View></View>
+          <Pressable disabled={!cartCount} onPress={() => { if (validateService()) { setError(''); setStep('confirm'); } }} style={[styles.nextButton, !cartCount && styles.buttonDisabled]}><Text style={styles.nextText}>{isService ? 'Review service' : 'Review sale'}</Text><AppSymbol name="chevron" size={18} color="white" /></Pressable>
         </View>}
       </> : <>
         <RefreshableScrollView onRefresh={refreshChoices} style={styles.confirmScroll} contentContainerStyle={styles.confirmContent} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-          <View style={styles.customerCard}><View style={styles.locationIcon}><AppSymbol name="location" size={17} color={palette.primaryDeep} /></View><View style={styles.customerCopy}><Text style={styles.customerName}>{selectedLocation?.name ?? 'Selected shop'}</Text><Text style={styles.customerHint}>Stock location for this sale</Text></View></View>
+          <View style={styles.customerCard}><View style={styles.locationIcon}><AppSymbol name="location" size={17} color={palette.primaryDeep} /></View><View style={styles.customerCopy}><Text style={styles.customerName}>{selectedLocation?.name ?? 'Selected shop'}</Text><Text style={styles.customerHint}>{isService ? 'Service billed from this shop' : 'Stock location for this sale'}</Text></View></View>
           <View style={styles.invoiceMeta}>
             <View style={styles.metaCell}><Text style={styles.metaLabel}>INVOICE</Text><Text style={styles.metaValue}>Assigned on save</Text></View>
             <View style={styles.metaDivider} />
@@ -529,8 +597,11 @@ export default function NewSale() {
             {contacts.filter((contact) => `${contact.name} ${contact.phone}`.toLowerCase().includes(customerSearch.toLowerCase())).map((contact) => <Pressable key={contact.id} onPress={() => { setCustomerId(contact.id); setShowCustomerPicker(false); }} style={styles.pickerItem}><AppSymbol name="parties" size={17} color={palette.primaryDeep} /><Text style={styles.pickerItemText}>{contact.name || contact.phone}<Text style={styles.muted}> · {contact.phone}</Text></Text>{customerId === contact.id ? <AppSymbol name="activate" size={18} color={palette.primaryDeep} /> : null}</Pressable>)}
             <Pressable onPress={() => { setShowCustomerPicker(false); setShowAddCustomer(true); }} style={styles.addCustomerButton}><AppSymbol name="plus" size={16} color={palette.primaryDeep} /><Text style={styles.optionText}>Register customer</Text></Pressable>
           </View> : null}
-          <View style={styles.sectionHeading}><Text style={styles.sectionTitle}>Items</Text><Pressable onPress={() => setStep('catalog')}><Text style={styles.changeText}>Edit</Text></Pressable></View>
-          {catalogItems.filter((item) => cart[item.key]).map((item) => {
+          <View style={styles.sectionHeading}><Text style={styles.sectionTitle}>{isService ? serviceTitle.trim() : 'Items'}</Text><Pressable onPress={() => setStep('catalog')}><Text style={styles.changeText}>Edit</Text></Pressable></View>
+          {isService ? serviceRows.map(row => <View key={row.id} style={styles.billRow}>
+            <View style={styles.billCopy}><Text style={styles.billName}>{row.description}</Text></View>
+            <Text style={styles.billAmount}>৳{serviceMoney(parseServiceAmount(row.amount) ?? BigInt(0))}</Text>
+          </View>) : catalogItems.filter((item) => cart[item.key]).map((item) => {
             const { product, variant } = item;
             const quantity = cart[item.key];
             const price = Number((canOverridePrice && unitPrices[item.key]?.trim()) || salePrice(item, tier)) || 0;
@@ -547,8 +618,8 @@ export default function NewSale() {
           })}
           {canDiscount && <View style={styles.optionsRow}><OptionButton icon="price" label={showDiscount ? 'Discount added' : 'Add discount'} onPress={() => setShowDiscount((value) => !value)} /></View>}
           {canDiscount && showDiscount ? <View style={styles.discountRow}><TextInput value={discount} onChangeText={setDiscount} keyboardType="decimal-pad" placeholder="Discount" placeholderTextColor={palette.muted} style={styles.discountInput} /><Segment icon="price" label="Fixed" selected={discountType === 'amount'} onPress={() => setDiscountType('amount')} /><Segment icon="percent" label="Percent" selected={discountType === 'percent'} onPress={() => setDiscountType('percent')} /></View> : null}
-          <View style={{ gap: 8 }}><Text style={styles.fieldLabel}>Delivery charge <Text style={styles.muted}>(optional)</Text></Text><TextInput value={deliveryFee} onChangeText={setDeliveryFee} keyboardType="decimal-pad" placeholder="৳0.00" placeholderTextColor={palette.muted} style={styles.formInput} />{Number(deliveryFee || 0) > 0 ? <><Text style={styles.fieldLabel}>Delivery address</Text><TextInput value={deliveryAddress} onChangeText={setDeliveryAddress} placeholder="Where should the order be delivered?" placeholderTextColor={palette.muted} style={[styles.formInput, { minHeight: 68 }]} multiline /></> : null}</View>
-          <View style={styles.totalCard}><View style={styles.totalLine}><Text style={styles.totalLabel}>Subtotal</Text><Text style={styles.totalLabel}>৳{subtotal.toFixed(2)}</Text></View><View style={styles.totalLine}><Text style={styles.totalLabel}>Discount</Text><Text style={styles.totalLabel}>− ৳{Math.min(discountValue, subtotal).toFixed(2)}</Text></View>{Number(deliveryFee || 0) > 0 ? <View style={styles.totalLine}><Text style={styles.totalLabel}>Delivery</Text><Text style={styles.totalLabel}>৳{Number(deliveryFee).toFixed(2)}</Text></View> : null}<View style={styles.totalDivider} /><View style={styles.totalLine}><Text style={styles.totalStrong}>Total amount</Text><Text style={styles.totalAmount}>৳{total.toFixed(2)}</Text></View></View>
+          {!isService && <View style={{ gap: 8 }}><Text style={styles.fieldLabel}>Delivery charge <Text style={styles.muted}>(optional)</Text></Text><TextInput value={deliveryFee} onChangeText={setDeliveryFee} keyboardType="decimal-pad" placeholder="৳0.00" placeholderTextColor={palette.muted} style={styles.formInput} />{Number(deliveryFee || 0) > 0 ? <><Text style={styles.fieldLabel}>Delivery address</Text><TextInput value={deliveryAddress} onChangeText={setDeliveryAddress} placeholder="Where should the order be delivered?" placeholderTextColor={palette.muted} style={[styles.formInput, { minHeight: 68 }]} multiline /></> : null}</View>}
+          <View style={styles.totalCard}><View style={styles.totalLine}><Text style={styles.totalLabel}>Subtotal</Text><Text style={styles.totalLabel}>৳{service ? serviceMoney(service.subtotal) : subtotal.toFixed(2)}</Text></View><View style={styles.totalLine}><Text style={styles.totalLabel}>Discount</Text><Text style={styles.totalLabel}>− ৳{service ? serviceMoney(service.reduction < service.subtotal ? service.reduction : service.subtotal) : Math.min(discountValue, subtotal).toFixed(2)}</Text></View>{Number(deliveryFee || 0) > 0 ? <View style={styles.totalLine}><Text style={styles.totalLabel}>Delivery</Text><Text style={styles.totalLabel}>৳{Number(deliveryFee).toFixed(2)}</Text></View> : null}<View style={styles.totalDivider} /><View style={styles.totalLine}><Text style={styles.totalStrong}>Total amount</Text><Text style={styles.totalAmount}>৳{totalText}</Text></View></View>
           <View style={paymentTypeStyles.paymentHeading}><Text style={styles.fieldLabel}>Payment type <Text style={paymentTypeStyles.requiredMark}>*</Text></Text><Text style={paymentTypeStyles.paymentHint}>Choose how this sale will be paid.</Text></View>
           <View style={paymentTypeStyles.paymentModes}>
             {([['full', 'Full', 'Paid now'], ['partial', 'Partial', 'Some paid now'], ['due', 'Due', 'Pay later']] as const).filter(([value]) => canTakePayment || value === 'due').map(([value, label, hint]) => <Pressable key={value} accessibilityRole="radio" accessibilityState={{ selected: paymentMode === value }} onPress={() => { setPaymentMode(value); setError(''); if (value !== 'full' && !customerId) setShowCustomerPicker(true); }} style={[paymentTypeStyles.paymentModeCard, paymentMode === value && paymentTypeStyles.paymentModeSelected]}>
@@ -560,9 +631,9 @@ export default function NewSale() {
           {paymentMode !== '' && paymentMode !== 'full' && !customerId ? <Pressable onPress={() => setShowCustomerPicker(true)} style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, padding: 11, backgroundColor: palette.primarySoft, borderRadius: 12 }}><AppSymbol name="parties" size={17} color={palette.primaryDeep} /><Text style={{ flex: 1, color: palette.secondary, fontSize: 11, lineHeight: 16 }}>Choose a customer to record the unpaid balance on their account.</Text><Text style={styles.changeText}>Choose</Text></Pressable> : null}
           {paymentMode === 'partial' && customerId ? <>
             <TextInput value={paid} onChangeText={setPaid} keyboardType="decimal-pad" placeholder="Amount received now" placeholderTextColor={palette.muted} style={styles.formInput} />
-            <Text style={styles.dueText}>Remaining due · ৳{Math.max(0, total - Number(paid || 0)).toFixed(2)}</Text>
+            <Text style={styles.dueText}>Remaining due · ৳{remainingDue}</Text>
           </> : null}
-          {paymentMode === 'due' && customerId ? <Text style={styles.dueText}>Full amount due · ৳{total.toFixed(2)}</Text> : null}
+          {paymentMode === 'due' && customerId ? <Text style={styles.dueText}>Full amount due · ৳{totalText}</Text> : null}
           {paymentMode !== 'full' && paymentMode !== '' ? <View style={{ gap: 7 }}><Text style={styles.fieldLabel}>Due date *</Text><DateField label="Customer due date" value={dueDate} onChange={setDueDate} /></View> : null}
           {paymentMode === 'full' || paymentMode === 'partial' ? <>
             <Text style={styles.fieldLabel}>Payment account · {selectedAccount?.name ?? 'Choose account'}</Text>
@@ -576,8 +647,8 @@ export default function NewSale() {
           {error ? <><Text style={styles.error}>{error}</Text>{error.toLowerCase().includes('income category') ? <Pressable onPress={() => router.push('/money/income-categories' as Href)} style={{ minHeight: 38, flexDirection: 'row', alignItems: 'center', gap: 6 }}><AppSymbol name="plus" size={15} color={palette.primaryDeep} /><Text style={styles.changeText}>Set up income category</Text></Pressable> : null}</> : null}
         </RefreshableScrollView>
         {!keyboardVisible && <View style={styles.confirmFooter}>
-          <Pressable onPress={() => setStep('catalog')} style={styles.cancelButton}><Text style={styles.cancelText}>Back to items</Text></Pressable>
-          <Pressable disabled={saving || cartCount === 0} onPress={() => void submit()} style={[styles.saveButton, (saving || cartCount === 0) && styles.buttonDisabled]}><Text style={styles.saveText}>{saving ? 'Saving…' : `Complete · ৳${total.toFixed(2)}`}</Text></Pressable>
+          <Pressable onPress={() => setStep('catalog')} style={styles.cancelButton}><Text style={styles.cancelText}>{isService ? 'Edit service' : 'Back to items'}</Text></Pressable>
+          <Pressable disabled={saving || cartCount === 0} onPress={() => void submit()} style={[styles.saveButton, (saving || cartCount === 0) && styles.buttonDisabled]}><Text style={styles.saveText}>{saving ? 'Saving…' : `Complete · ৳${totalText}`}</Text></Pressable>
         </View>}
       </>}
       <Modal visible={cameraOpen} animationType="slide" onRequestClose={() => setCameraOpen(false)}>

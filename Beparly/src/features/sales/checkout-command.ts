@@ -5,6 +5,8 @@ export type CheckoutPayload = {
   delivery_fee?: string; billing_address?: Record<string, string>;
   delivery_address?: string; source?: string; notes?: string; invoice_date?: string;
   lines: { product_id: string; quantity: string; variant_id?: string; unit_id?: string }[];
+  service_title?: string;
+  service_charges?: { description: string; amount: string }[];
 };
 
 export type CheckoutState = 'prepared' | 'sending' | 'awaiting_confirmation' | 'confirmed' | 'rejected' | 'needs_review';

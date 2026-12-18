@@ -14,6 +14,7 @@ const periods: { value: SalesPeriod; label: string }[] = [
 ];
 const tiers: { value: SalesTier; label: string }[] = [
   { value: 'all', label: 'All' }, { value: 'retail', label: 'Retail' }, { value: 'wholesale', label: 'Wholesale' },
+  { value: 'service', label: 'Service' },
 ];
 
 export function salesPeriodLabel(period: SalesPeriod) {

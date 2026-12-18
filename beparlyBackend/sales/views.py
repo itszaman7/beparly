@@ -132,7 +132,7 @@ def sales(request, business_id):
             rows = rows.filter(customer_id=customer_id)
         start = (page - 1) * SALES_PAGE_SIZE
         rows = list(rows.select_related('customer', 'location').prefetch_related(
-            'lines', 'payments__account', 'returns__lines__receipts',
+            'lines', 'service_charges', 'payments__account', 'returns__lines__receipts',
             'returns__refund_payments', 'returns__refund_account').order_by('-created_at', '-pk')[start:start + SALES_PAGE_SIZE + 1])
         return JsonResponse({'sales': [history_record(row, member) for row in rows[:SALES_PAGE_SIZE]],
             'next_page': page + 1 if len(rows) > SALES_PAGE_SIZE else None})
@@ -160,7 +160,7 @@ def sale_command_status(request, business_id, command_id):
     if member.role != BusinessMember.OWNER:
         sale = sale.filter(actor=session.user)
     sale = sale.select_related('customer', 'location').prefetch_related(
-        'lines', 'payments__account', 'returns__lines__receipts',
+        'lines', 'service_charges', 'payments__account', 'returns__lines__receipts',
         'returns__refund_payments', 'returns__refund_account').first()
     if not sale:
         return error('not_found', 'No confirmed sale has this command ID.', 404)
@@ -280,7 +280,7 @@ def sale_detail(request, business_id, sale_id):
         if problem:
             return problem
     sale = history_queryset(member).filter(pk=sale_id).select_related('customer').prefetch_related(
-        'lines', 'payments__account', 'returns__lines__receipts',
+        'lines', 'service_charges', 'payments__account', 'returns__lines__receipts',
         'returns__refund_payments', 'returns__refund_account').first()
     if not sale:
         return error('not_found', 'Sale not found.', 404)
@@ -343,7 +343,7 @@ def sale_returns(request, business_id, sale_id):
         return error('not_found', 'Sale not found.', 404)
     try:
         data = body(request)
-        if set(data) - {'reason', 'lines', 'credit_delivery_fee'}:
+        if set(data) - {'reason', 'lines', 'credit_delivery_fee', 'credit_service'}:
             raise SaleError('Send a reason, credited items and optional delivery credit.')
         sale_return = return_sale(sale, session.user, command_uuid(request.headers.get('X-Command-ID')), data)
         sale.refresh_from_db()
@@ -448,9 +448,11 @@ def sale_document(request, business_id, sale_id, kind):
     if problem:
         return problem
     sale = (history_queryset(member).filter(pk=sale_id, status='completed')
-            .select_related('business', 'customer', 'location').prefetch_related('lines', 'payments__account').first())
+            .select_related('business', 'customer', 'location').prefetch_related('lines', 'service_charges', 'payments__account').first())
     if not sale:
         return error('not_found', 'Active sale not found.', 404)
+    if sale.service_title and kind in ('challan', 'label'):
+        return error('not_found', 'Service sales have an invoice and receipt.', 404)
     try:
         from .documents import render_sale_document
         pdf = render_sale_document(sale, kind, paper)

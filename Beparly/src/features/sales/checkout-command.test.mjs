@@ -2,6 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { canonicalPayload, isUnresolved } from './checkout-command.ts';
 import { checkoutAccounts } from './checkout-accounts.ts';
+import { parseServiceAmount, serviceMoney, serviceTotals } from './service-charges.ts';
+
+test('service checkout totals keep exact cents and round percentage discounts like Django', () => {
+  const itemized = serviceTotals(['1800.00', '600.00', '0'], '200', 'amount');
+  assert.equal(serviceMoney(itemized.total), '2200.00');
+  assert.equal(serviceMoney(serviceTotals(['10.03'], '50.00', 'percent').total), '5.01');
+  assert.equal(serviceTotals(['10'], '100', 'percent').validDiscount, false);
+  assert.equal(parseServiceAmount('12.345'), null);
+});
 
 test('checkout shows only the selected shop cash and preserves an explicit wallet choice', () => {
   const accounts = [

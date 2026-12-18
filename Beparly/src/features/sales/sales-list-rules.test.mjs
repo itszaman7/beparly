@@ -32,4 +32,7 @@ test('type and unpaid filters preserve completed sale semantics', () => {
   assert.equal(rules.saleMatchesFilters(sale, filter({ tier: 'wholesale' })), false);
   assert.equal(rules.saleMatchesFilters({ ...sale, status: 'draft' }, filter({ dueOnly: true })), false);
   assert.equal(rules.saleMatchesFilters({ ...sale, due: '0.00' }, filter({ dueOnly: true })), false);
+  const service = { ...sale, service_title: 'Screen replacement' };
+  assert.equal(rules.saleMatchesFilters(service, filter({ tier: 'service', dueOnly: true })), true);
+  assert.equal(rules.saleMatchesFilters(service, filter({ tier: 'retail' })), false);
 });

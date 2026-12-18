@@ -66,7 +66,7 @@ export default function SalesHome() {
     const normalized = query.trim().toLowerCase();
     const { start, end } = periodBounds(filters);
     return sales.filter((sale) => {
-      const search = `${sale.invoice_number} ${displayDocumentNumber(sale.invoice_number)} ${sale.customer_name} ${(sale.lines ?? []).map((line) => line.name).join(' ')}`.toLowerCase();
+      const search = `${sale.invoice_number} ${displayDocumentNumber(sale.invoice_number)} ${sale.customer_name} ${sale.service_title ?? ''} ${(sale.service_charges ?? []).map(charge => charge.description).join(' ')} ${(sale.lines ?? []).map((line) => line.name).join(' ')}`.toLowerCase();
       return search.includes(normalized) && saleMatchesFilters(sale, filters, { start, end });
     });
   }, [sales, query, filters]);
@@ -80,9 +80,9 @@ export default function SalesHome() {
   const activeFilterCount = Number(filters.period !== 'all') + Number(filters.tier !== 'all') + Number(filters.dueOnly);
 
   if (!session?.account) return null;
-  const newSale = (tier: 'retail' | 'wholesale') => {
+  const newSale = (tier: 'retail' | 'wholesale' | 'service') => {
     dismissInput(); setSalePickerOpen(false);
-    router.push(`/sales/checkout?mode=${tier === 'retail' ? 'quick' : 'manual'}` as Href);
+    router.push(`/sales/checkout?mode=${tier === 'retail' ? 'quick' : tier === 'service' ? 'service' : 'manual'}` as Href);
   };
   const openDocument = (sale: SaleRecord, kind: 'invoice' | 'receipt' | 'label' | 'challan') => {
     setActionSale(null);
@@ -110,17 +110,17 @@ export default function SalesHome() {
         <Kpi icon="sale" label="Sales" value={String(summary.count)} tone="#006D64" />
         <Kpi icon="money" label="Revenue" value={`৳${summary.revenue.toFixed(2)}`} tone="#2C70C9" />
         <Kpi icon="dues" label="Due" value={`৳${summary.due.toFixed(2)}`} tone="#B66A12" />
-        <Kpi icon="reports" label="Profit" value={`৳${summary.profit.toFixed(2)}`} tone="#258247" />
+        <Kpi icon="reports" label={sales.some(sale => sale.service_title) ? 'Product profit' : 'Profit'} value={`৳${summary.profit.toFixed(2)}`} tone="#258247" />
       </View>
 
       <View style={styles.searchRow}>
-        <View style={styles.searchBox}><Search size={18} color={palette.muted} /><TextInput value={query} onChangeText={(value) => { selection.clear(); setQuery(value); setPage(1); }} placeholder="Invoice, customer or product" placeholderTextColor={palette.muted} accessibilityLabel="Search sales" style={styles.searchInput} /></View>
+        <View style={styles.searchBox}><Search size={18} color={palette.muted} /><TextInput value={query} onChangeText={(value) => { selection.clear(); setQuery(value); setPage(1); }} placeholder="Invoice, customer, product or service" placeholderTextColor={palette.muted} accessibilityLabel="Search sales" style={styles.searchInput} /></View>
         <Pressable accessibilityRole="button" accessibilityLabel="Filters" onPress={() => { dismissInput(); setFilterOpen(true); }} style={[styles.filterButton, activeFilterCount > 0 && styles.filterButtonActive]}><Funnel size={17} color={palette.primaryDeep} /><Text style={styles.filterButtonText}>Filters{activeFilterCount ? ` (${activeFilterCount})` : ''}</Text></Pressable>
       </View>
       <Pressable accessibilityRole="button" accessibilityLabel={`Period: ${salesPeriodLabel(filters.period)}. Open filters`} onPress={() => { dismissInput(); setFilterOpen(true); }} style={styles.periodRow}>
         <Text style={styles.periodLabel}>Period</Text><Text style={styles.periodValue}>{salesPeriodLabel(filters.period)}{filters.period === 'custom' ? ` · ${filters.start} to ${filters.end}` : ''}</Text><ChevronDown size={16} color={palette.primaryDeep} />
       </Pressable>
-      {(filters.tier !== 'all' || filters.dueOnly) && <Text style={styles.activeFilters}>{filters.tier !== 'all' ? `${filters.tier === 'retail' ? 'Retail' : 'Wholesale'} sales` : 'All sale types'}{filters.dueOnly ? ' · Unpaid only' : ''}</Text>}
+      {(filters.tier !== 'all' || filters.dueOnly) && <Text style={styles.activeFilters}>{filters.tier !== 'all' ? `${filters.tier === 'service' ? 'Service' : filters.tier === 'retail' ? 'Retail' : 'Wholesale'} sales` : 'All sale types'}{filters.dueOnly ? ' · Unpaid only' : ''}</Text>}
 
       <View style={styles.listHeading}><View><Text style={styles.resultCount}>{filters.dueOnly ? 'Unpaid invoices' : 'Sales history'}</Text><Text style={styles.totalCount}>{filtered.length} matching of {sales.length} loaded</Text></View></View>
       <SelectionToolbar type="sale" rows={sales} {...selection} visibleIds={visibleSales.map((sale) => sale.id)} onChanged={() => void load()} />
@@ -138,6 +138,7 @@ export default function SalesHome() {
       <View style={[styles.salePicker, wide && styles.centeredSheet]}><View style={styles.pickerHeader}><Text style={styles.pickerTitle}>Choose sale type</Text><Pressable onPress={() => setSalePickerOpen(false)} accessibilityLabel="Close" style={styles.closeButton}><X size={20} color={palette.ink} /></Pressable></View>
         <Pressable onPress={() => newSale('retail')} style={styles.saleTypeCard}><AppSymbol name="sale" size={22} color={palette.primaryDeep} /><View style={styles.saleTypeCopy}><Text style={styles.saleTypeTitle}>Retail Sale</Text><Text style={styles.saleTypeHint}>Quick checkout with retail prices</Text></View></Pressable>
         <Pressable onPress={() => newSale('wholesale')} style={styles.saleTypeCard}><AppSymbol name="products" size={22} color="#A35C00" /><View style={styles.saleTypeCopy}><Text style={styles.saleTypeTitle}>Wholesale Sale</Text><Text style={styles.saleTypeHint}>Party sale with wholesale prices</Text></View></Pressable>
+        <Pressable accessibilityRole="button" onPress={() => newSale('service')} style={styles.saleTypeCard}><AppSymbol name="receipt" size={22} color={palette.primaryDeep} /><View style={styles.saleTypeCopy}><Text style={styles.saleTypeTitle}>New Service</Text><Text style={styles.saleTypeHint}>Bill for repair work or other services</Text></View></Pressable>
       </View>
     </View></Modal>
     <Modal visible={!!actionSale} transparent animationType="fade" onRequestClose={() => setActionSale(null)}><View style={[styles.modalBackdrop, wide && styles.centeredBackdrop]}>
@@ -147,11 +148,11 @@ export default function SalesHome() {
         <SaleAction icon={Eye} label="View details" onPress={() => openSale(actionSale)} />
         {actionSale.status === 'completed' && <>
           <SaleAction icon={Printer} label="Print invoice" onPress={() => openDocument(actionSale, 'invoice')} />
-          <SaleAction icon={FileText} label="Print Delivery Challan" onPress={() => openDocument(actionSale, 'challan')} />
+          {!actionSale.service_title && <SaleAction icon={FileText} label="Print Delivery Challan" onPress={() => openDocument(actionSale, 'challan')} />}
           <SaleAction icon={FileText} label="Print receipt" onPress={() => openDocument(actionSale, 'receipt')} />
           <SaleAction icon={Share2} label="Share invoice" onPress={() => openDocument(actionSale, 'invoice')} hint="Opens invoice preview with Share" />
-          <SaleAction icon={Barcode} label="Print label" onPress={() => openDocument(actionSale, 'label')} />
-          <SaleAction icon={RotateCcw} label="Return / Refund" onPress={() => { const id = actionSale.id; setActionSale(null); router.push(`/sales/${id}/return` as Href); }} />
+          {!actionSale.service_title && <SaleAction icon={Barcode} label="Print label" onPress={() => openDocument(actionSale, 'label')} />}
+          <SaleAction icon={RotateCcw} label={actionSale.service_title ? 'Credit / Refund' : 'Return / Refund'} onPress={() => { const id = actionSale.id; setActionSale(null); router.push(`/sales/${id}/return` as Href); }} />
         </>}
       </View>}
     </View></Modal>
@@ -169,13 +170,13 @@ function SaleCard({ sale, selecting, selected, onLongPress, onPress, onActions }
     <View style={styles.saleTitleRow}>
       {selecting ? <View style={[styles.checkbox, selected && styles.checkboxSelected]}>{selected ? <Text style={styles.checkmark}>✓</Text> : null}</View> :
         <View style={styles.thumbnail}>{imageUrl ? <Image source={{ uri: imageUrl }} style={styles.thumbnailImage} resizeMode="cover" /> : <AppSymbol name="products" size={19} color={palette.primaryDeep} />}</View>}
-      <View style={styles.invoiceBlock}><Text style={styles.invoiceNumber}>{displayDocumentNumber(sale.invoice_number)}</Text><Text style={styles.dateText}>{new Date(sale.invoice_date ?? sale.created_at).toLocaleDateString()} · {sale.price_tier === 'wholesale' ? 'Wholesale' : 'Retail'}</Text></View>
+      <View style={styles.invoiceBlock}><Text style={styles.invoiceNumber}>{displayDocumentNumber(sale.invoice_number)}</Text><Text style={styles.dateText}>{new Date(sale.invoice_date ?? sale.created_at).toLocaleDateString()} · {sale.service_title ? 'Service' : sale.price_tier === 'wholesale' ? 'Wholesale' : 'Retail'}</Text></View>
       <View style={styles.amountBlock}><Text style={styles.saleAmount}>৳{Number(total).toFixed(2)}</Text><StatusPill status={sale.status} paid={Number(sale.due) <= 0} due={sale.due} /></View>
     </View>
     <Text style={styles.customerName} numberOfLines={1}>{sale.customer_name}</Text>
-    <Text style={styles.productSummary} numberOfLines={1}>{(sale.lines ?? []).map((line) => line.name).join(', ') || `${sale.item_count ?? 0} items`}</Text>
-    <View style={styles.saleMeta}><Text style={styles.metaText}>{sale.item_quantity ?? '0'} items</Text><Text style={styles.metaText}>Paid ৳{Number(sale.paid).toFixed(2)}</Text>
-      {sale.status === 'cancelled' ? <Text style={[styles.metaText, styles.cancelReason]} numberOfLines={1}>Cancelled · {sale.cancellation_reason || 'No reason recorded'}</Text> : <Text style={[styles.metaText, Number(sale.profit ?? 0) >= 0 ? styles.profitText : styles.lossText]}>Profit ৳{Number(sale.profit ?? 0).toFixed(2)}</Text>}
+    <Text style={styles.productSummary} numberOfLines={1}>{sale.service_title || (sale.lines ?? []).map((line) => line.name).join(', ') || `${sale.item_count ?? 0} items`}</Text>
+    <View style={styles.saleMeta}><Text style={styles.metaText}>{sale.service_title ? (sale.item_count ?? 0) + ' charges' : (sale.item_quantity ?? '0') + ' items'}</Text><Text style={styles.metaText}>Paid ৳{Number(sale.paid).toFixed(2)}</Text>
+      {sale.status === 'cancelled' ? <Text style={[styles.metaText, styles.cancelReason]} numberOfLines={1}>Cancelled · {sale.cancellation_reason || 'No reason recorded'}</Text> : sale.profit !== undefined ? <Text style={[styles.metaText, Number(sale.profit ?? 0) >= 0 ? styles.profitText : styles.lossText]}>Profit ৳{Number(sale.profit ?? 0).toFixed(2)}</Text> : null}
     </View>
     </Pressable>
     {!selecting && <Pressable onPress={onActions} accessibilityRole="button" accessibilityLabel={`Actions for ${displayDocumentNumber(sale.invoice_number)}`} style={styles.moreButton}><MoreHorizontal size={18} color={palette.primaryDeep} /><Text style={styles.moreText}>Actions</Text></Pressable>}

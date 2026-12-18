@@ -19,7 +19,7 @@ from stockkeeper.models import CostLayer, StockBalance, StockMovement
 from stockkeeper.services import (StockError, business_today, consume, normalize_quantity,
                                   resolve_variant, validate_batch, validate_location)
 
-from .models import ChallanSequence, Sale, SaleLine, SalePayment, SaleReturn, SaleReturnLine, SaleSequence
+from .models import ChallanSequence, Sale, SaleLine, SalePayment, SaleReturn, SaleReturnLine, SaleSequence, ServiceCharge
 from .image_snapshots import snapshot_url, snapshot_value
 
 
@@ -81,7 +81,25 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
         if not category:
             category = create_financial_category(business, actor, 'Sales', 'income')
         raw_lines = data.get('lines')
-        if not isinstance(raw_lines, list) or not raw_lines or len(raw_lines) > 100:
+        service_title = ''
+        service_charges = []
+        if 'service_title' in data or 'service_charges' in data:
+            title, charges = data.get('service_title'), data.get('service_charges')
+            if not isinstance(title, str) or not 1 <= len(title.strip()) <= 180:
+                raise SaleError('Enter a service title up to 180 characters.')
+            if quotation or raw_lines != [] or data.get('mode') != 'quick':
+                raise SaleError('Use service checkout for service charges.')
+            if not isinstance(charges, list) or not 1 <= len(charges) <= 100:
+                raise SaleError('Enter a flat charge or up to 100 service charges.')
+            service_title = title.strip()
+            for charge in charges:
+                if not isinstance(charge, dict) or set(charge) != {'description', 'amount'}:
+                    raise SaleError('Enter a description and amount for each charge.')
+                description = charge['description']
+                if not isinstance(description, str) or not 1 <= len(description.strip()) <= 180:
+                    raise SaleError('Enter a description up to 180 characters for each charge.')
+                service_charges.append((description.strip(), amount(charge['amount'], positive=False)))
+        elif not isinstance(raw_lines, list) or not raw_lines or len(raw_lines) > 100:
             raise SaleError('Add at least one product to the sale.')
         money = None
         paid = amount(data.get('paid', '0'), positive=False)
@@ -95,7 +113,10 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
         quoted_lines = list(quotation.lines.order_by('pk')) if quotation else []
         if quotation and (quotation.business_id != business.pk or quotation.status != 'accepted' or len(raw_lines) != len(quoted_lines)):
             raise SaleError('Quotation checkout is unavailable.')
-        prepared, subtotal = [], Decimal('0')
+        prepared = []
+        subtotal = sum((value for _, value in service_charges), Decimal('0'))
+        if service_title:
+            amount(subtotal)
         for index, item in enumerate(raw_lines):
             product = Product.objects.filter(business=business, pk=item.get('product_id'), is_active=True).first()
             if not product:
@@ -142,7 +163,7 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
         if discount > subtotal:
             raise SaleError('Discount cannot exceed the sale subtotal.')
         if discount == subtotal:
-            raise SaleError('A sale must have a positive product amount after discount.')
+            raise SaleError('A sale must have a positive amount after discount.')
         delivery_fee = amount(data.get('delivery_fee', '0'), positive=False)
         raw_delivery_address = data.get('delivery_address') or ''
         if isinstance(raw_delivery_address, dict):
@@ -150,6 +171,8 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
         if not isinstance(raw_delivery_address, str):
             raise SaleError('Enter a valid delivery address.')
         delivery_address = raw_delivery_address.strip()
+        if service_title and (delivery_fee or delivery_address):
+            raise SaleError('Service invoices do not support delivery charges or addresses.')
         if delivery_fee and not delivery_address:
             raise SaleError('Add a delivery address when charging for delivery.')
         if len(delivery_address) > 500:
@@ -171,26 +194,35 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
         sequence, _ = SaleSequence.objects.select_for_update().get_or_create(business=business)
         sequence.value += 1
         sequence.save(update_fields=['value'])
-        challan_sequence, _ = ChallanSequence.objects.select_for_update().get_or_create(business=business)
-        challan_sequence.value += 1
-        challan_sequence.save(update_fields=['value'])
+        challan_number = ''
+        if not service_title:
+            challan_sequence, _ = ChallanSequence.objects.select_for_update().get_or_create(business=business)
+            challan_sequence.value += 1
+            challan_sequence.save(update_fields=['value'])
+            challan_number = f'DC-{challan_sequence.value:03d}'
         invoice_date = parse_date(str(data.get('invoice_date'))) if data.get('invoice_date') else business_today(business)
         if data.get('invoice_date') and not invoice_date:
             raise SaleError('Invoice date must be a valid date.')
         sale = Sale.objects.create(business=business, invoice_number=f'S-{sequence.value:03d}',
-            challan_number=f'DC-{challan_sequence.value:03d}', initial_advance=paid, customer=contact,
+            challan_number=challan_number, initial_advance=paid, customer=contact,
             quotation=quotation, customer_name_snapshot=(quotation.customer_name if quotation and quotation.customer_id == (None if guest_sale else contact.pk) else contact.name) or 'Walk-in Customer',
             customer_phone_snapshot=quotation.customer_phone if quotation and quotation.customer_id == (None if guest_sale else contact.pk) else contact.phone,
             customer_address_snapshot={'address': quotation.customer_address} if quotation and quotation.customer_id == (None if guest_sale else contact.pk) else {'address': contact.address, 'district': contact.district, 'area': contact.area},
             location=location, income_category=category, actor=actor, command_id=command_id,
-            request_hash=request_hash, mode=mode,
+            request_hash=request_hash, mode=mode, service_title=service_title,
             price_tier=tier, subtotal=subtotal, discount=discount, delivery_fee=delivery_fee, total=total, paid=Decimal('0'),
             payment_status='due', billing_address={'text': location.address.strip(), 'location_id': str(location.pk)},
             delivery_address={'text': delivery_address} if delivery_address else {}, source=str(data.get('source') or '').strip()[:80],
             notes=str(data.get('notes') or '').strip()[:2000], invoice_date=invoice_date,
             due_date=due_date if total > paid else None)
-        from accounting.services import ensure_inventory_cutoff
-        ensure_inventory_cutoff(business)
+        if service_charges:
+            ServiceCharge.objects.bulk_create([
+                ServiceCharge(sale=sale, description=description, amount=value)
+                for description, value in service_charges
+            ])
+        else:
+            from accounting.services import ensure_inventory_cutoff
+            ensure_inventory_cutoff(business)
         cost = Decimal('0')
         for index, (product, variant, batch, quantity, base, factor, unit_name, price, line_total) in enumerate(prepared):
             balance = StockBalance.objects.select_for_update().filter(business=business, variant=variant, location=location, batch=batch).first()
@@ -227,7 +259,9 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
             _collect_locked(sale, actor, command_id, paid, money, kind='receipt')
         record(business_id=business.pk, actor=actor, entity_type='sale', entity_id=sale.pk,
                action='completed', subject=sale.invoice_number, location_id=location.pk, reference_id=sale.pk,
-               changes={'total': str(total), 'delivery_fee': str(delivery_fee), 'paid': str(paid), 'due': str(total-paid), 'line_count': len(prepared)})
+               changes={'total': str(total), 'delivery_fee': str(delivery_fee), 'paid': str(paid), 'due': str(total-paid),
+                        'line_count': len(prepared) + len(service_charges),
+                        **({'service_title': service_title} if service_title else {})})
         return sale
 
 
@@ -330,6 +364,7 @@ def cancel_sale(sale, actor, command_id, reason):
 
 def serialize_sale(sale, include_lines=False):
     lines = list(sale.lines.all())
+    charges = list(sale.service_charges.all()) if sale.service_title else []
     purchase_cost = sum((line.inventory_cost for line in lines), Decimal('0'))
     returns = list(sale.returns.prefetch_related('lines__receipts__disposition').all())
     returned_amount = sum((row.amount for row in returns), Decimal('0'))
@@ -351,20 +386,24 @@ def serialize_sale(sale, include_lines=False):
         'customer_name': sale.customer_name_snapshot or (sale.customer.name if sale.customer_id else 'Walk-in Customer'),
         'customer_phone': sale.customer_phone_snapshot, 'customer_address': sale.customer_address_snapshot,
         'location_id': sale.location_id,
-        'mode': sale.mode, 'price_tier': sale.price_tier, 'status': sale.status, 'payment_status': sale.payment_status,
+        'mode': sale.mode, 'service_title': sale.service_title, 'price_tier': sale.price_tier,
+        'status': sale.status, 'payment_status': sale.payment_status,
         'due_date': sale.due_date.isoformat() if sale.due_date else None,
         'cancellation_reason': sale.cancellation_reason,
         'subtotal': str(sale.subtotal), 'discount': str(sale.discount), 'delivery_fee': str(sale.delivery_fee),
         'total': str(sale.total), 'net_total': str(net_total), 'returned_amount': str(returned_amount), 'paid': str(sale.paid),
-        'purchase_cost': str(purchase_cost - returned_sellable_cost),
-        'profit': str(net_total - (purchase_cost - returned_sellable_cost)),
-        'item_count': len(lines), 'item_quantity': str(sum((line.quantity for line in lines), Decimal('0'))),
+        **({} if sale.service_title else {'purchase_cost': str(purchase_cost - returned_sellable_cost),
+                                        'profit': str(net_total - (purchase_cost - returned_sellable_cost))}),
+        'item_count': len(lines) + len(charges), 'item_quantity': str(sum((line.quantity for line in lines), Decimal('0'))),
         'due': str(Decimal('0') if sale.status == 'cancelled' else max(Decimal('0'), net_total-sale.paid)),
         'refund_outstanding': str(refund_outstanding), 'created_at': sale.created_at.isoformat(),
         'invoice_date': sale.invoice_date.isoformat(), 'billing_address': sale.billing_address,
         'delivery_address': sale.delivery_address, 'source': sale.source, 'notes': sale.notes,
         'payment_account_names': [payment.account.name for payment in sale.payments.all() if payment.kind == 'receipt']}
     if include_lines:
+        if sale.service_title:
+            result['service_charges'] = [{'id': charge.pk, 'description': charge.description, 'amount': str(charge.amount)}
+                                         for charge in charges]
         result['lines'] = [{'id': line.pk, 'product_id': str(line.product_id), 'variant_id': str(line.variant_id), 'name': line.product_name,
             'variant': line.variant_name, 'image_url': snapshot_url(line.image_url_snapshot), 'sku': line.sku, 'unit': line.unit_name, 'quantity': str(line.quantity),
             'unit_price': str(line.unit_price), 'inventory_cost': str(line.inventory_cost), 'line_total': str(line.line_total),

@@ -1,5 +1,6 @@
 """Sale invoices and receipts, laid out for A4/A5 and 58/80 mm paper."""
 from decimal import Decimal
+from types import SimpleNamespace
 from io import BytesIO
 
 from reportlab.lib import colors
@@ -55,6 +56,9 @@ def _address(value):
 
 
 def render_sale_document(sale, kind, paper=None):
+    service_title = getattr(sale, 'service_title', '')
+    if service_title and kind in ('challan', 'label'):
+        raise ValueError('Service sales have an invoice and receipt.')
     if kind == 'challan':
         from .challan_documents import render_delivery_challan
         return render_delivery_challan(sale, paper)
@@ -71,16 +75,24 @@ def render_sale_document(sale, kind, paper=None):
     left, right = margin, width - margin
     money = lambda value: _money(value, sale.business.show_currency_symbol)
     returned = sum((row.amount for row in sale.returns.all()), Decimal('0'))
-    total, due = sale.total - returned, sale.total - returned - sale.paid
+    total = sale.total - returned
+    due = max(Decimal('0'), total - sale.paid) if service_title else total - sale.paid
     footer = sale.business.invoice_footer_text.strip()
     footer_lines = _wrap(footer, font, 8, right - left) if footer else []
     footer_space = (12 + len(footer_lines) * 4.5) * mm if footer_lines else 0
     bottom_margin = (6 if receipt else 12 if paper == 'A5' else 22) * mm
-    items = list(sale.lines.all())
+    if service_title:
+        items = [SimpleNamespace(product_name=charge.description, variant_name='', quantity=Decimal('1'),
+                                 unit_name='', sku='', unit_price=charge.amount, line_total=charge.amount)
+                 for charge in sale.service_charges.all()]
+    else:
+        items = list(sale.lines.all())
     invoice_totals = (5 + bool(sale.delivery_fee) + bool(returned)) * 7 * mm + 5 * mm
 
     def receipt_item_layout(item, name, quantity):
         amount = money(item.line_total)
+        if service_title:
+            return _wrap(name, font, 8.5, right - left), [''], amount
         quantity_width = right - left - pdfmetrics.stringWidth(amount, font, 8.5) - 3 * mm
         return (_wrap(name, font, 8.5, right - left),
                 _wrap(f'{quantity} x {money(item.unit_price)}', font, 8, quantity_width), amount)
@@ -94,6 +106,8 @@ def render_sale_document(sale, kind, paper=None):
         header += sum(4 * len(_wrap(detail, font, 8, inner_width))
                       for detail in (sale.business.phone, sale.business.address) if detail)
         header += 5 * (1 + len(_wrap(receipt_title, font, 9, inner_width)) + len(_wrap(customer, font, 8, inner_width)))
+        if service_title:
+            header += 5 * len(_wrap(service_title, font, 9, inner_width))
         receipt_rows = []
         for item in items:
             name = item.product_name + (f' / {item.variant_name}' if item.variant_name else '')
@@ -126,12 +140,17 @@ def render_sale_document(sale, kind, paper=None):
         pdf.rect(left, y - 9 * mm, right - left, 9 * mm, fill=1, stroke=0)
         pdf.setStrokeColor(LINE)
         pdf.rect(left, y - 9 * mm, right - left, 9 * mm, fill=0, stroke=1)
-        for edge in (qty_edge, desc_edge, price_edge):
-            pdf.line(edge, y, edge, y - 9 * mm)
-        draw('Quantity', (left + qty_edge) / 2, y - 5.5 * mm, 7.5, MUTED, 'center')
-        draw('Description', qty_edge + 3 * mm, y - 5.5 * mm, 8, MUTED)
-        draw('Unit price', price_edge - 3 * mm, y - 5.5 * mm, 7.5, MUTED, 'right')
-        draw('Line total', right - 3 * mm, y - 5.5 * mm, 7.5, MUTED, 'right')
+        if service_title:
+            pdf.line(price_edge, y, price_edge, y - 9 * mm)
+            draw('Description', left + 3 * mm, y - 5.5 * mm, 8, MUTED)
+            draw('Amount', right - 3 * mm, y - 5.5 * mm, 7.5, MUTED, 'right')
+        else:
+            for edge in (qty_edge, desc_edge, price_edge):
+                pdf.line(edge, y, edge, y - 9 * mm)
+            draw('Quantity', (left + qty_edge) / 2, y - 5.5 * mm, 7.5, MUTED, 'center')
+            draw('Description', qty_edge + 3 * mm, y - 5.5 * mm, 8, MUTED)
+            draw('Unit price', price_edge - 3 * mm, y - 5.5 * mm, 7.5, MUTED, 'right')
+            draw('Line total', right - 3 * mm, y - 5.5 * mm, 7.5, MUTED, 'right')
         y -= 9 * mm
 
     def ensure(space, table=False):
@@ -186,8 +205,10 @@ def render_sale_document(sale, kind, paper=None):
         block(receipt_title, left, right - left, 9)
         block(f'Date: {sale.invoice_date:%d %b %Y}', left, right - left, 8)
         block(customer, left, right - left, 8)
+        if service_title:
+            block(service_title, left, right - left, 9)
     else:
-        draw('SALES INVOICE', width / 2, y, 17, INK, 'center')
+        draw('SERVICE INVOICE' if service_title else 'SALES INVOICE', width / 2, y, 17, INK, 'center')
         y -= 13 * mm
         name_x = left + ((25 if paper == 'A5' else 32) * mm if has_logo else 0)
         name_y = y - 4 * mm
@@ -225,6 +246,8 @@ def render_sale_document(sale, kind, paper=None):
             y -= 5 * mm
             block(shipping, left, right - left)
             y -= 3 * mm
+        if service_title:
+            block(service_title, left, right - left, 10)
         heading()
 
     for index, item in enumerate(items, 1):
@@ -241,6 +264,18 @@ def render_sale_document(sale, kind, paper=None):
                 draw(part, left, y, 8, MUTED)
                 y -= 4.5 * mm
             y -= 2.5 * mm
+        elif service_title:
+            lines = _wrap(name, font, 8.5, price_edge - left - 6 * mm)
+            row_height = max(11 * mm, (len(lines) * 4.5 + 3) * mm)
+            ensure(row_height, table=True)
+            top = y
+            for offset, part in enumerate(lines):
+                draw(part, left + 3 * mm, top - (5 + offset * 4.5) * mm, 8.5)
+            draw(money(item.line_total), right - 3 * mm, top - 5 * mm, 8, INK, 'right')
+            y = top - row_height
+            rule()
+            for edge in (left, price_edge, right):
+                pdf.line(edge, top, edge, y)
         else:
             description_width = desc_edge - qty_edge - 6 * mm
             lines = _wrap(name, font, 8.5, description_width)
@@ -265,7 +300,7 @@ def render_sale_document(sale, kind, paper=None):
             for edge in (left, qty_edge, desc_edge, price_edge, right):
                 pdf.line(edge, top, edge, y)
 
-    if not receipt:
+    if not receipt and not service_title:
         for _ in range(max(0, 7 - len(items))):
             if y - 10 * mm - invoice_totals - footer_space < bottom_margin:
                 break
@@ -302,7 +337,7 @@ def render_sale_document(sale, kind, paper=None):
     if sale.delivery_fee:
         total_row('Delivery', money(sale.delivery_fee))
     if returned:
-        total_row('Returned items', f'-{money(returned)}')
+        total_row('Service credit' if service_title else 'Returned items', f'-{money(returned)}')
     total_row('Grand total', money(total), True)
     total_row('Paid amount', money(sale.paid))
     total_row('Due amount', money(due), due > 0)
