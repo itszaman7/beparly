@@ -328,6 +328,46 @@ class ProductApiTests(TestCase):
         self.assertEqual(updated.json()['variant']['barcode'], generated_barcode(variant_id))
         self.assertEqual(updated.json()['variant']['wholesale_price'], '105.00')
 
+    def test_manage_variants_add_edit_remove_restore_and_history(self):
+        from stockkeeper.services import receive
+
+        product = self.call('post', self.base + 'products/', {
+            'name': 'USB drive', 'product_type': 'variant',
+            'attributes': [{'name': 'Storage', 'values': ['64 GB']}],
+            'variants': [{'id': str(uuid.uuid4()), 'base_unit': 'Piece', 'selections': {'Storage': '64 GB'}}],
+        }, command=uuid.uuid4()).json()['product']
+        root = self.base + f"products/{product['id']}/variants/"
+        command = uuid.uuid4()
+        data = {'id': str(uuid.uuid4()), 'base_unit': 'Piece', 'selections': {'Storage': '128 GB'}, 'retail_price': None}
+        added = self.call('post', root, data, command=command)
+        self.assertEqual(added.status_code, 201, added.content)
+        self.assertEqual(self.call('post', root, data, command=command).status_code, 200)
+        variant_id = added.json()['variant']['id']
+        self.assertEqual(ProductVariant.objects.filter(product_id=product['id']).count(), 2)
+        self.assertEqual(AuditEvent.objects.filter(reference_id=command, entity_type='attribute_value').count(), 1)
+        detail = root + variant_id + '/'
+        edited = self.call('patch', detail, {'selections': {'Storage': '256 GB'}, 'retail_price': '1200'})
+        self.assertEqual(edited.status_code, 200, edited.content)
+        self.assertEqual(edited.json()['variant']['selections'], {'Storage': '256 GB'})
+        self.assertEqual(edited.json()['variant']['label'], '256 GB')
+        self.assertEqual(self.call('patch', detail, {'is_active': False}).status_code, 200)
+        self.assertEqual(len(self.call('get', root).json()['variants']), 2)
+        self.assertEqual(self.call('patch', detail, {'is_active': True}).status_code, 200)
+        duplicate = self.call('patch', detail, {'selections': {'Storage': '64 GB'}})
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(self.call('get', detail).json()['variant']['selections'], {'Storage': '256 GB'})
+        invalid = self.call('post', root, {**data, 'id': str(uuid.uuid4()),
+                           'selections': {'Storage': '512 GB'}, 'retail_price': '-1'}, command=uuid.uuid4())
+        self.assertEqual(invalid.status_code, 400)
+        self.assertFalse(Product.objects.get(pk=product['id']).attributes.get().values.filter(value='512 GB').exists())
+        self.assertEqual(self.call('get', detail, token=self.other_token).status_code, 404)
+        variant = ProductVariant.objects.get(pk=variant_id)
+        location = StockLocation.objects.get(business=self.business, is_default=True)
+        receive(variant.product, location, Decimal('1'), Decimal('100'), self.user, uuid.uuid4(), variant=variant)
+        self.assertEqual(self.call('patch', detail, {'is_active': False}).status_code, 409)
+        self.assertEqual(self.call('patch', detail, {'selections': {'Storage': '1 TB'}}).status_code, 409)
+        self.assertEqual(self.call('patch', detail, {'retail_price': '1300'}).status_code, 200)
+
     @skipUnless(connection.vendor == 'postgresql', 'Ownership triggers are PostgreSQL specific.')
     def test_database_rejects_cross_product_variant_reference(self):
         first = self.call('post', self.base + 'products/', {'name': 'First',

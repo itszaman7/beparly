@@ -31,11 +31,10 @@ def make_attributes(product, definitions):
     return result
 
 
-def make_variant(product, data, attributes):
-    if not isinstance(data, dict) or not isinstance(data.get('selections'), dict):
+def selected_choices(attributes, raw):
+    if not isinstance(raw, dict):
         raise serializers.ValidationError({'variants': 'Select one allowed value for every attribute.'})
-    raw = data['selections']
-    if len(raw) != len(attributes) or len({name.casefold() for name in raw}) != len(attributes):
+    if len(raw) != len(attributes) or any(not isinstance(name, str) for name in raw) or len({name.casefold() for name in raw}) != len(attributes):
         raise serializers.ValidationError({'selections': 'Select exactly one value for every attribute.'})
     selected = []
     for name, value in raw.items():
@@ -45,6 +44,33 @@ def make_variant(product, data, attributes):
             raise serializers.ValidationError({'selections': 'Choose an allowed value for every attribute.'})
         selected.append((entry[0], choice))
     selected.sort(key=lambda pair: str(pair[0].pk))
+    return selected
+
+
+def extend_choices(product, raw, attributes, actor, command_id=None):
+    if not isinstance(raw, dict) or len(raw) != len(attributes) or any(not isinstance(name, str) for name in raw) or {name.casefold() for name in raw} != set(attributes):
+        raise serializers.ValidationError({'selections': 'Enter one value for every existing attribute.'})
+    from audit.services import record
+    for name, text in raw.items():
+        if not isinstance(text, str) or not text.strip() or len(text.strip()) > 100:
+            raise serializers.ValidationError({'selections': 'Enter values of up to 100 characters.'})
+        attribute, choices = attributes[name.casefold()]
+        key = text.strip().casefold()
+        if key not in choices:
+            if len(choices) >= 100:
+                raise serializers.ValidationError({'selections': 'An attribute can have up to 100 values.'})
+            value = ProductAttributeValue.objects.create(attribute=attribute, value=text.strip())
+            choices[key] = value
+            record(business_id=product.business_id, actor=actor, entity_type='attribute_value',
+                   entity_id=value.pk, product_id=product.pk, subject=value.value, action='created',
+                   reference_id=command_id, changes={'attribute': attribute.name})
+    return {name: value.strip() for name, value in raw.items()}
+
+
+def make_variant(product, data, attributes):
+    if not isinstance(data, dict):
+        raise serializers.ValidationError({'variants': 'Enter a variant.'})
+    selected = selected_choices(attributes, data.get('selections'))
     key = '|'.join(f'{attribute.pk}:{value.pk}' for attribute, value in selected)
     serializer = ProductVariantSerializer(data={key: value for key, value in data.items() if key != 'selections'})
     serializer.is_valid(raise_exception=True)

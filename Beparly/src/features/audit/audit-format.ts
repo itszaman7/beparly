@@ -9,6 +9,7 @@ const fields: Record<string, string> = {
   is_active: 'Status', parent_id: 'Parent category', factor: 'Conversion',
   image: 'Photo',
   unit_price: 'Checkout unit price',
+  label: 'Variant name', selections: 'Attribute values',
   selling_price: 'Package price', lot_code: 'Batch number',
   manufactured_on: 'Manufacturing date', expires_on: 'Expiry date',
   type: 'Location type', address: 'Address', is_default: 'Default location',
@@ -23,7 +24,8 @@ const actionNames: Record<string, string> = {
 };
 
 const entityNames: Record<string, string> = {
-  product: 'Product', category: 'Category', package: 'Packaging unit',
+  product: 'Product', variant: 'Variant', attribute: 'Attribute', attribute_value: 'Attribute value',
+  category: 'Category', package: 'Packaging unit',
   batch: 'Batch', location: 'Location', stock: 'Stock',
 };
 
@@ -67,6 +69,9 @@ export function auditChanges(event: AuditEvent) {
       if (value === null || value === '') return 'Not set';
       if (typeof value === 'boolean') return value ? 'Yes' : 'No';
       if (typeof value === 'string' && (key.includes('price'))) return formatBdt(value);
+      if (key === 'selections' && typeof value === 'object') {
+        return Object.entries(value).map(([name, selection]) => `${name}: ${selection}`).join(', ');
+      }
       return String(value);
     };
     return [`${label}: ${display(change.before)} → ${display(change.after)}`];

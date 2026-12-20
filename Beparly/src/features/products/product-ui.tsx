@@ -21,6 +21,7 @@ import { formatBdt, validDecimal } from '@/features/products/product-rules';
 import { StockUnitPicker, TrackingPicker } from '@/features/products/product-options';
 import { ProductTypeToggle } from '@/features/products/product-type-toggle';
 import { newVariantDraft, SimpleAttributes, validateVariantDrafts, variantAttributes, variantInputs, VariantFields, type AttributeDraft, type SimpleAttribute, type VariantDraft } from '@/features/products/variant-fields';
+import { VariantManager } from '@/features/products/variant-manager';
 import { api, ApiError, type Category, type Product, type ProductInput, type ProductListOptions, type ProductSummary, type StockLocation } from '@/services/api';
 
 const money = formatBdt;
@@ -414,7 +415,7 @@ export function ProductFormScreen({ editing = false }: { editing?: boolean }) {
             <DateField label="Opening batch expiry date" value={openingExpiry} onChange={setOpeningExpiry} /></View>}</>}
       </View>}</>}
       {(productType === 'single' || editing) && <SimpleAttributes items={simpleAttributes} onChange={setSimpleAttributes} />}
-      {editing && productType === 'variant' && <Text style={styles.muted}>Prices and stock settings are edited on each variant.</Text>}
+      {editing && productType === 'variant' && id && <VariantManager productId={id} />}
       {!editing && productType === 'variant' && <VariantFields attributes={attributes} setAttributes={setAttributes}
         drafts={variantDrafts} setDrafts={setVariantDrafts} locations={locations} defaultLocationId={locationId} />}
       <Pressable accessibilityRole="button" accessibilityLabel="More options" accessibilityState={{ expanded: more }} onPress={() => setMore(!more)} style={styles.more}>

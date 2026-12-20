@@ -19,9 +19,9 @@ from accounts.views import current_member, current_session, error
 from accounts.models import BusinessMember
 from accounting.formatting import decimal_text
 
-from .models import CatalogCommand, Category, Product, ProductAttribute, ProductAttributeValue, ProductVariant, ProductUnit, StockBatch
+from .models import CatalogCommand, Category, Product, ProductAttribute, ProductAttributeValue, ProductVariant, ProductUnit, StockBatch, VariantSelection
 from .serializers import CategorySerializer, ProductListSerializer, ProductSerializer, ProductVariantSerializer, ProductUnitSerializer, StockBatchSerializer
-from .variants import make_attributes, make_variant
+from .variants import extend_choices, make_attributes, make_variant, selected_choices
 from .barcodes import BarcodeConflict, assert_barcode_available, exact_barcode_target, generated_barcode
 from stockkeeper.models import StockLocation, StockMovement
 from audit.services import differences, record, snapshot
@@ -1017,7 +1017,8 @@ class ProductVariantsView(APIView):
                     return error('duplicate_command', 'This command ID was already used.', 409)
                 attributes = {item.name.casefold(): (item, {value.value.casefold(): value for value in item.values.all()})
                               for item in product.attributes.prefetch_related('values')}
-                variant = make_variant(product, request.data, attributes)
+                selections = extend_choices(product, request.data.get('selections'), attributes, current_session(request).user, command_id)
+                variant = make_variant(product, {**request.data, 'selections': selections}, attributes)
                 assert_barcode_available(business_id, variant.barcode, variant_id=variant.pk)
                 CatalogCommand.objects.create(business_id=business_id, command_id=command_id, product=product)
                 record(business_id=business_id, actor=current_session(request).user,
@@ -1062,25 +1063,45 @@ class ProductVariantDetailView(APIView):
         variant = self.get_variant(business_id, product_id, variant_id)
         if not variant:
             return error('not_found', 'Variant not found.', 404)
-        if 'selections' in request.data or 'id' in request.data:
-            return error('invalid_input', 'Variant identity and selected attributes cannot be changed.')
-        serializer = ProductVariantSerializer(variant, data=request.data, partial=True)
-        if not serializer.is_valid():
-            return invalid(serializer)
-        if not may_change_catalog_fields(member, variant, serializer.validated_data):
-            return error('forbidden', 'Your role cannot change variant prices or archive variants.', 403)
+        if 'id' in request.data:
+            return error('invalid_input', 'Variant ID cannot be changed.')
         from stockkeeper.models import StockBalance
-        if 'base_unit' in request.data and StockMovement.objects.filter(variant=variant).exists():
-            return error('invalid_unit', 'Historical stock uses this base unit.', 409)
-        if 'tracking_mode' in request.data and request.data['tracking_mode'] != variant.tracking_mode and StockMovement.objects.filter(variant=variant).exists():
-            return error('invalid_tracking', 'Use the audited tracking conversion workflow for stock with history.', 409)
-        if request.data.get('is_active') is False and StockBalance.objects.filter(variant=variant, quantity__gt=0).exists():
-            return error('stock_remains', 'Clear variant stock before deactivation.', 409)
         try:
             with transaction.atomic():
                 from accounts.models import Business
                 Business.objects.select_for_update().get(pk=business_id)
+                variant = ProductVariant.objects.select_for_update().select_related('product').get(pk=variant.pk)
+                serializer = ProductVariantSerializer(variant, data=request.data, partial=True)
+                if not serializer.is_valid():
+                    return invalid(serializer)
+                if not may_change_catalog_fields(member, variant, serializer.validated_data):
+                    return error('forbidden', 'Your role cannot change variant prices or archive variants.', 403)
+                if 'base_unit' in request.data and StockMovement.objects.filter(variant=variant).exists():
+                    return error('invalid_unit', 'Historical stock uses this base unit.', 409)
+                if 'tracking_mode' in request.data and request.data['tracking_mode'] != variant.tracking_mode and StockMovement.objects.filter(variant=variant).exists():
+                    return error('invalid_tracking', 'Use the audited tracking conversion workflow for stock with history.', 409)
+                if request.data.get('is_active') is False and StockBalance.objects.filter(variant=variant, quantity__gt=0).exists():
+                    return error('stock_remains', 'Clear variant stock before removal.', 409)
                 before = ProductVariantSerializer(variant).data
+                if 'selections' in request.data:
+                    from sales.models import SaleLine, QuotationLine
+                    from purchases.models import PurchaseLine
+                    if (StockMovement.objects.filter(variant=variant).exists()
+                            or SaleLine.objects.filter(variant=variant).exists()
+                            or PurchaseLine.objects.filter(variant=variant).exists()
+                            or QuotationLine.objects.filter(variant=variant).exists()):
+                        return error('variant_history', 'This variant has stock or document history. Add a new variant and remove the old one after clearing its stock.', 409)
+                    attributes = {item.name.casefold(): (item, {value.value.casefold(): value for value in item.values.all()})
+                                  for item in variant.product.attributes.prefetch_related('values')}
+                    selections = extend_choices(variant.product, request.data['selections'], attributes, current_session(request).user)
+                    selected = selected_choices(attributes, selections)
+                    variant.combination_key = '|'.join(f'{attribute.pk}:{value.pk}' for attribute, value in selected)
+                    variant.label = ' / '.join(value.value for _, value in selected)
+                    variant.save(update_fields=['combination_key', 'label', 'updated_at'])
+                    variant.selections.all().delete()
+                    VariantSelection.objects.bulk_create([VariantSelection(variant=variant, attribute=attribute, value=value)
+                                                          for attribute, value in selected])
+                serializer.instance = variant
                 variant = serializer.save()
                 assert_barcode_available(business_id, variant.barcode, variant_id=variant.pk)
                 changes = differences(before, ProductVariantSerializer(variant).data)
@@ -1091,10 +1112,12 @@ class ProductVariantDetailView(APIView):
                 prices = list(variant.product.variants.filter(is_active=True, retail_price__isnull=False).values_list('retail_price', flat=True))
                 variant.product.retail_price = min(prices) if prices else None
                 variant.product.save(update_fields=['retail_price', 'updated_at'])
+        except serializers.ValidationError as exc:
+            return JsonResponse({'error': {'code': 'invalid_input', 'message': 'Check variant fields.', 'fields': exc.detail}}, status=400)
         except BarcodeConflict as exc:
             return error('duplicate_barcode', str(exc), 409)
         except IntegrityError:
-            return error('duplicate_variant', 'SKU or barcode already exists.', 409)
+            return error('duplicate_variant', 'SKU, barcode or attribute combination already exists.', 409)
         return catalog_response(request, business_id, {'variant': ProductVariantSerializer(variant).data})
 
 

@@ -12,6 +12,7 @@ import { appFontFamily, elevation, palette, radius, spacing, typography } from '
 import { auditDetails, auditTitle } from '@/features/audit/audit-format';
 import { useAuth } from '@/features/auth/auth-context';
 import { cacheConfirmedStock } from '@/features/products/product-outbox';
+import { VariantManager } from '@/features/products/variant-manager';
 import { formatBdt, validDecimal } from '@/features/products/product-rules';
 import { api, type AuditEvent, type Category, type Product, type Variant, type ProductUnit, type StockBatch, type StockLocation, type StockSummary } from '@/services/api';
 
@@ -210,11 +211,8 @@ export function ProductDetailScreen() {
           <Section icon="price" title="Prices" onHelp={setHelp} help="Each variant has its own buying, selling and optional wholesale price.">
             <View style={styles.infoGrid}><Info label="Selling price from" value={formatBdt(product.retail_price)} /></View>
           </Section>
-          <Section icon="products" title="Variants" onHelp={setHelp} help="Open a variant to see its prices, stock by location, batches, packaging and history.">
-            {variants.length ? variants.map((variant) => <Pressable key={variant.id} accessibilityRole="button" onPress={() => router.push(`/products/${id}/variants/${variant.id}` as Href)} style={styles.simpleRow}>
-              <View style={{ flex: 1 }}><Text style={styles.rowName}>{variant.label}</Text><Text style={styles.softText}>SKU {variant.sku} · {formatBdt(variant.retail_price)} · {variant.base_unit}</Text></View>
-              <AppSymbol name="chevron" size={18} color={palette.primaryDeep} />
-            </Pressable>) : <Text style={styles.softText}>No variants added yet.</Text>}
+          <Section icon="products" title="Variants" onHelp={setHelp} help="Add or edit variants here. Remove a variant after clearing its stock, and restore it from Removed. Open Details for stock, packaging and history.">
+            <VariantManager productId={id} onChanged={load} />
           </Section>
           {stock && <Section icon="stock" title="Inventory snapshot" onHelp={setHelp} help="Stock is grouped by unit. Quantities with different base units cannot be added together.">
             {stock.stock_by_unit?.length ? stock.stock_by_unit.map((item) => <View key={item.unit} style={styles.simpleRow}>

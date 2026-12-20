@@ -60,6 +60,7 @@ export type Variant = { id: string; label: string; sku: string; barcode: string;
   purchase_price: string | null; retail_price: string | null; wholesale_price: string | null;
   minimum_stock: string; tracking_mode: Product['tracking_mode']; is_active: boolean; sellable_stock?: string; out_of_stock?: boolean;
   selections: Record<string, string> };
+export type ProductAttribute = { id: string; name: string; values: { id: string; value: string }[] };
 export type BarcodeTarget = { product_id: string; variant_id: string; product_name: string; variant_name: string;
   product_type: 'simple' | 'variant'; sellable_stock: string; sku: string; barcode: string; base_unit: string; unit_id: string | null; unit_name: string; factor: string;
   retail_price: string | null; wholesale_price: string | null };
@@ -413,8 +414,14 @@ export const api = {
     request<{ product: Product; stock: StockSummary; variants?: Variant[] }>(`businesses/${businessId}/products/${id}/`, 'GET', undefined, token),
   variant: (token: string, businessId: number, productId: string, variantId: string) =>
     request<{ variant: Variant; stock: StockSummary }>(`businesses/${businessId}/products/${productId}/variants/${variantId}/`, 'GET', undefined, token),
+  productVariants: (token: string, businessId: number, productId: string) =>
+    request<{ variants: Variant[] }>(`businesses/${businessId}/products/${productId}/variants/`, 'GET', undefined, token),
+  productAttributes: (token: string, businessId: number, productId: string) =>
+    request<{ attributes: ProductAttribute[] }>(`businesses/${businessId}/products/${productId}/attributes/`, 'GET', undefined, token),
+  createVariant: (token: string, businessId: number, productId: string, data: VariantInput, commandId: string) =>
+    request<{ variant: Variant }>(`businesses/${businessId}/products/${productId}/variants/`, 'POST', data, token, commandId),
   updateVariant: (token: string, businessId: number, productId: string, variantId: string,
-    data: Partial<Pick<Variant, 'sku' | 'barcode' | 'purchase_price' | 'retail_price' | 'wholesale_price' | 'minimum_stock' | 'is_active'>>) =>
+    data: Partial<Pick<Variant, 'sku' | 'barcode' | 'purchase_price' | 'retail_price' | 'wholesale_price' | 'minimum_stock' | 'is_active' | 'selections'>>) =>
     request<{ variant: Variant }>(`businesses/${businessId}/products/${productId}/variants/${variantId}/`, 'PATCH', data, token),
   createProduct: (token: string, businessId: number, data: ProductInput & { opening_stock?: { quantity: string; unit_cost: string; location_id?: number; lot_code?: string; expires_on?: string } }, commandId: string) =>
     request<{ product: Product }>(`businesses/${businessId}/products/`, 'POST', data, token, commandId),
