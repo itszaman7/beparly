@@ -2,7 +2,7 @@ import * as Crypto from 'expo-crypto';
 import * as DocumentPicker from 'expo-document-picker';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, type ScrollViewInstance, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, type ScrollViewInstance, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppSymbol, type AppSymbolName } from '@/components/app-symbol';
@@ -101,6 +101,7 @@ function ImportWizard() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [showFields, setShowFields] = useState(false);
+  const [attributeCount, setAttributeCount] = useState('8');
   const [choosingType, setChoosingType] = useState(false);
   const command = useRef('');
   const operation = useRef(false);
@@ -153,8 +154,12 @@ function ImportWizard() {
 
   function download(format: ImportFormat, errors = false) {
     if (!token || !businessId || !kind) return;
+    if (!errors && (kind === 'products' || kind === 'packaging') && !/^\d+$/.test(attributeCount)) {
+      setError('Enter the number of attributes to include in the template.'); return;
+    }
     void run('Preparing download…', async (signal, active) => {
-      await downloadImportFile(token, businessId, errors ? `${current!.id}/errors/` : `templates/${kind}/`, format, `${kind}-${errors ? 'errors' : 'template'}`, signal);
+      const suffix = errors ? `${current!.id}/errors/` : `templates/${kind}/${kind === 'products' || kind === 'packaging' ? `?attribute_count=${attributeCount}` : ''}`;
+      await downloadImportFile(token, businessId, suffix, format, `${kind}-${errors ? 'errors' : 'template'}`, signal);
       if (active()) setNotice(errors ? 'Error file ready. Correct the rows, remove source_row and error columns, then upload again.' : 'Template ready. Fill the Data sheet and keep the column names unchanged.');
     });
   }
@@ -266,6 +271,12 @@ function ImportWizard() {
             <Text style={s.caption}>Excel or UTF-8 CSV · Up to 1,000 rows · Maximum 5 MB</Text>
             <View style={s.subsection}><Text style={s.recordTitle}>1. Download and fill your template</Text>
               <Text style={s.body}>Enter your records below the sample row. The importer skips the sample automatically. In Excel, use the Data sheet.</Text>
+              {(kind === 'products' || kind === 'packaging') && <View style={s.fieldGuide}>
+                <Text style={s.recordTitle}>Attribute columns</Text>
+                <TextInput accessibilityLabel="Number of attributes in template" value={attributeCount} onChangeText={setAttributeCount}
+                  keyboardType="number-pad" editable={!busy} style={{ minHeight: 48, borderWidth: 1, borderColor: p.border, borderRadius: radius.sm, paddingHorizontal: spacing.md, color: p.ink }} />
+                <Text style={s.caption}>Choose how many to include, or add more Attribute / Value column pairs in your file.</Text>
+              </View>}
               <View style={s.actions}><Action label="Download Excel template" icon="reports" secondary disabled={!!busy} onPress={() => download('xlsx')} /><Action label="CSV template" secondary disabled={!!busy} onPress={() => download('csv')} /></View>
               <Pressable accessibilityRole="button" accessibilityState={{ expanded: showFields }} onPress={() => setShowFields(v => !v)} style={s.detailsAction}><Text style={s.link}>{showFields ? 'Hide columns' : 'View columns and required fields'}</Text><AppSymbol name={showFields ? 'up' : 'down'} size={16} color={p.primaryDeep} /></Pressable>
               {showFields && <View style={s.details}>{selected.fields.map(field => <View style={s.fieldGuide} key={field.key}><Text style={s.recordTitle}>{field.label}{field.required ? ' *' : ''}</Text>{field.help && <Text style={s.caption}>{field.help}</Text>}</View>)}</View>}

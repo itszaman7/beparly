@@ -21,13 +21,14 @@ from accounting.formatting import decimal_text
 
 from .models import CatalogCommand, Category, Product, ProductAttribute, ProductAttributeValue, ProductVariant, ProductUnit, StockBatch, VariantSelection
 from .serializers import CategorySerializer, ProductListSerializer, ProductSerializer, ProductVariantSerializer, ProductUnitSerializer, StockBatchSerializer
-from .variants import extend_choices, make_attributes, make_variant, selected_choices
+from .variants import combination_key, extend_choices, make_attributes, make_variant, selected_choices
 from .barcodes import BarcodeConflict, assert_barcode_available, exact_barcode_target, generated_barcode
 from stockkeeper.models import StockLocation, StockMovement
 from audit.services import differences, record, snapshot
+from django.utils.dateparse import parse_datetime
 
 
-PRODUCT_FIELDS = ('name', 'product_type', 'specifications', 'description', 'sku', 'barcode', 'category_id', 'base_unit',
+PRODUCT_FIELDS = ('name', 'product_type', 'specifications', 'description', 'sku', 'barcode', 'category_id', 'supplier_id', 'base_unit',
                   'purchase_price', 'retail_price', 'wholesale_price', 'minimum_stock',
                   'tracking_mode', 'is_active')
 CATEGORY_FIELDS = ('name', 'parent_id', 'is_active')
@@ -304,6 +305,15 @@ def may_change_catalog_fields(member, instance, values):
 def invalid(serializer):
     return JsonResponse({'error': {'code': 'invalid_input', 'message': 'Check the highlighted fields.',
                                    'fields': serializer.errors}}, status=400)
+
+
+def record_version_matches(request, instance):
+    if 'expected_updated_at' not in request.data:
+        return True
+    try:
+        return parse_datetime(str(request.data['expected_updated_at'])) == instance.updated_at
+    except (ValueError, TypeError):
+        return False
 
 
 def descendants(business_id, root_id):
@@ -604,6 +614,10 @@ class ProductDetailView(APIView):
                         product.refresh_from_db()
                         return catalog_response(request, business_id, {'product': ProductSerializer(product).data})
                 product = Product.objects.select_for_update().get(pk=product.pk)
+                if not record_version_matches(request, product):
+                    return error('record_changed', 'This product changed after you opened the editor. Reload it before saving.', 409)
+                if 'supplier_id' in request.data and not uses_legacy_access(member) and not allows(member, 'contacts.supplier_view'):
+                    return error('forbidden', 'Your role cannot change product suppliers.', 403)
                 serializer = ProductSerializer(product, data=request.data, partial=True, context={'business_id': business_id})
                 if not serializer.is_valid():
                     return invalid(serializer)
@@ -1071,6 +1085,8 @@ class ProductVariantDetailView(APIView):
                 from accounts.models import Business
                 Business.objects.select_for_update().get(pk=business_id)
                 variant = ProductVariant.objects.select_for_update().select_related('product').get(pk=variant.pk)
+                if not record_version_matches(request, variant):
+                    return error('record_changed', 'This variant changed after you opened the editor. Reload it before saving.', 409)
                 serializer = ProductVariantSerializer(variant, data=request.data, partial=True)
                 if not serializer.is_valid():
                     return invalid(serializer)
@@ -1095,8 +1111,8 @@ class ProductVariantDetailView(APIView):
                                   for item in variant.product.attributes.prefetch_related('values')}
                     selections = extend_choices(variant.product, request.data['selections'], attributes, current_session(request).user)
                     selected = selected_choices(attributes, selections)
-                    variant.combination_key = '|'.join(f'{attribute.pk}:{value.pk}' for attribute, value in selected)
-                    variant.label = ' / '.join(value.value for _, value in selected)
+                    variant.combination_key = combination_key(selected)
+                    variant.label = ' / '.join(value.value for _, value in selected)[:180]
                     variant.save(update_fields=['combination_key', 'label', 'updated_at'])
                     variant.selections.all().delete()
                     VariantSelection.objects.bulk_create([VariantSelection(variant=variant, attribute=attribute, value=value)

@@ -144,6 +144,9 @@ export function ProductListScreen() {
   };
   return <Shell title="Products"><View style={[styles.listBody, width >= TABLET_WIDTH && styles.wideListBody]}>
     <ImportShortcut kind="products" />
+    <View style={styles.listControls}><Pressable accessibilityRole="button" onPress={() => router.push('/products/bulk-editor' as Href)} style={styles.controlButton}>
+      <AppSymbol name="edit" size={19} color={palette.primary} /><Text style={styles.controlText}>Bulk editor</Text>
+    </Pressable></View>
     <View style={styles.kpiRow}>
       <Pressable accessibilityRole="button" accessibilityLabel="Show active products" onPress={() => { setActive('true'); setStock('all'); }} style={[styles.kpiCard, active === 'true' && stock === 'all' && styles.kpiSelected]}><AppSymbol name="products" size={18} color={palette.primary} /><Text style={styles.kpiValue}>{summary?.active_products ?? '—'}</Text><Text style={styles.kpiLabel}>Active</Text></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Show low stock products" onPress={() => { setStock('low_stock'); setActive('true'); }} style={[styles.kpiCard, stock === 'low_stock' && styles.kpiSelected]}><AppSymbol name="warning" size={18} color={palette.primary} /><Text style={styles.kpiValue}>{summary?.low_stock ?? '—'}</Text><Text style={styles.kpiLabel}>Low stock</Text></Pressable>

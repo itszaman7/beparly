@@ -232,6 +232,33 @@ class ImportTests(TestCase):
         self.assertEqual(self.process(preview['id']).json()['totals']['created'], 1)
         self.assertTrue(ProductUnit.objects.get().variant.selections.filter(value__value='128 GB').exists())
 
+    def test_product_import_accepts_more_than_eight_attributes_and_64_columns(self):
+        headers = ['Product name']
+        row = ['Industrial part']
+        for number in range(1, 41):
+            headers.extend([f'Attribute {number}', f'Value {number}'])
+            row.extend([f'Specification {number}', f'Option {number}'])
+        preview = self.upload('products', headers, [row])
+        self.assertEqual(preview.status_code, 201, preview.content)
+        self.assertEqual(preview.json()['totals']['ready'], 1)
+        posted = self.process(preview.json()['id'])
+        self.assertEqual(posted.json()['totals']['created'], 1, posted.content)
+        variant = ProductVariant.objects.get(is_default=False)
+        self.assertEqual(variant.selections.count(), 40)
+        self.assertEqual(len(variant.combination_key), 64)
+        self.assertLessEqual(len(variant.label), 180)
+        for output in ('xlsx', 'csv'):
+            template = self.client.get(self.root + f'templates/products/?format={output}&attribute_count=40', **self.headers)
+            self.assertEqual(template.status_code, 200)
+            if output == 'xlsx':
+                book = load_workbook(BytesIO(template.content))
+                columns = [cell.value for cell in book['Data'][1]]
+                book.close()
+            else:
+                columns = next(csv.reader(StringIO(template.content.decode('utf-8-sig'))))
+            self.assertIn('Attribute 40', columns)
+            self.assertIn('Value 40', columns)
+
     def test_existing_product_needs_confirmation_for_new_color(self):
         headers = ['Product name', 'Color']
         original = self.upload('products', headers, [['Case', 'Black']]).json()

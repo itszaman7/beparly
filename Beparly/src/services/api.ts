@@ -47,6 +47,8 @@ export type StockLocation = {
 export type LocationInput = { name: string; type: StockLocation['type']; address: string };
 export type Category = { id: string; name: string; parent: string | null; is_active: boolean };
 export type Product = {
+  stock_quantity?: string;
+  supplier_id?: string | null;
   supplier?: { id: string; name: string };
   id: string; name: string; product_type: 'simple' | 'variant'; variant_count?: number; description: string; specifications?: Record<string, string>; sku: string; barcode: string;
   category: string | null; base_unit: string; purchase_price: string | null;
@@ -57,6 +59,8 @@ export type Product = {
   sellable_stock?: string | null; stock_by_unit?: { unit: string; quantity: string }[] | null; low_stock?: boolean; out_of_stock?: boolean;
 };
 export type Variant = { id: string; label: string; sku: string; barcode: string; base_unit: string;
+  stock_quantity?: string;
+  updated_at?: string;
   purchase_price: string | null; retail_price: string | null; wholesale_price: string | null;
   minimum_stock: string; tracking_mode: Product['tracking_mode']; is_active: boolean; sellable_stock?: string; out_of_stock?: boolean;
   selections: Record<string, string> };
@@ -115,7 +119,7 @@ export type QuotationRecord = { id: string; number: string; status: 'draft' | 'p
 export type QuotationSaleDraft = { id: string; quotation_id: string; payload: QuotationInput };
 
 export class ApiError extends Error {
-  constructor(message: string, public status: number, public code?: string) {
+  constructor(message: string, public status: number, public code?: string, public fields?: Record<string, unknown>) {
     super(message);
   }
 }
@@ -155,7 +159,7 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELE
   }
   const result = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new ApiError(result?.error?.message ?? 'Something went wrong. Please try again.', response.status, result?.error?.code);
+    throw new ApiError(result?.error?.message ?? 'Something went wrong. Please try again.', response.status, result?.error?.code, result?.error?.fields);
   }
   if (!result) throw new ApiError('The server returned an unexpected response.', response.status);
   return result as T;
@@ -427,6 +431,17 @@ export const api = {
     request<{ product: Product }>(`businesses/${businessId}/products/`, 'POST', data, token, commandId),
   updateProduct: (token: string, businessId: number, id: string, data: Partial<ProductInput>, commandId?: string) =>
     request<{ product: Product }>(`businesses/${businessId}/products/${id}/`, 'PATCH', data, token, commandId),
+  bulkEditor: (token: string, businessId: number, page = 1, search = '') =>
+    request<{ products: Product[]; page: number; next_page: number | null;
+      permissions: import('@/features/products/bulk-editor-rules').BulkPermissions;
+      categories: { id: string; name: string; parent_id: string | null }[];
+      suppliers: { id: string; name: string }[];
+    }>(`businesses/${businessId}/products/bulk-editor/?page=${page}&search=${encodeURIComponent(search)}`, 'GET', undefined, token),
+  updateCatalogRow: (token: string, businessId: number, productId: string, variantId: string | undefined,
+    data: Record<string, unknown>, commandId?: string) =>
+    request<{ product?: Product; variant?: Variant }>(
+      `businesses/${businessId}/products/${productId}/${variantId ? `variants/${variantId}/` : ''}`,
+      'PATCH', data, token, commandId),
   categories: (token: string, businessId: number) =>
     request<{ categories: Category[] }>(`businesses/${businessId}/categories/`, 'GET', undefined, token),
   createCategory: (token: string, businessId: number, name: string, parent: string | null) =>

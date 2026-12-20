@@ -18,7 +18,7 @@ from stockkeeper.models import StockLocation
 from stockkeeper.services import receive, validate_location
 from stockkeeper.views import parse_location_data
 
-from .schema import ATTRIBUTE_PAIRS, SPECS
+from .schema import SPECS, attribute_pairs
 
 
 class RowError(ValueError):
@@ -172,7 +172,7 @@ def product_setup(member, values, selection=None):
 
 
 def has_attributes(values):
-    return any(values.get(key) for pair in ATTRIBUTE_PAIRS for key in pair) or bool(values.get('color') or values.get('size'))
+    return any(values.get(key) for pair in attribute_pairs(values) for key in pair) or bool(values.get('color') or values.get('size'))
 
 
 def option_values(values):
@@ -189,15 +189,13 @@ def option_values(values):
             raise RowError(name_field, 'Each attribute name can appear only once per row.')
         options[name.casefold()] = (name, value)
 
-    for name_key, value_key in ATTRIBUTE_PAIRS:
+    for name_key, value_key in attribute_pairs(values):
         name, value = values.get(name_key), values.get(value_key)
         if name or value:
             add(name, value, name_key, value_key)
     for key, label in (('color', 'Color'), ('size', 'Size')):
         if values.get(key):
             add(label, values[key], key, key)
-    if len(options) > len(ATTRIBUTE_PAIRS):
-        raise RowError('attributes', 'Use up to eight attributes per row.')
     return dict(options.values())
 
 

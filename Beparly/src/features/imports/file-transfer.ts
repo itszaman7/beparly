@@ -33,7 +33,7 @@ export async function uploadImport(token: string, businessId: number, kind: Impo
 export async function downloadImportFile(token: string, businessId: number, suffix: string,
   format: ImportFormat, filename: string, signal: AbortSignal) {
   const request = Platform.OS === 'web' ? fetch : nativeFetch;
-  const response = await request(api.importUrl(businessId, `${suffix}?format=${format}`), {
+  const response = await request(api.importUrl(businessId, `${suffix}${suffix.includes('?') ? '&' : '?'}format=${format}`), {
     headers: { Authorization: `Bearer ${token}` }, signal,
   });
   if (!response.ok) {

@@ -368,6 +368,62 @@ class ProductApiTests(TestCase):
         self.assertEqual(self.call('patch', detail, {'selections': {'Storage': '1 TB'}}).status_code, 409)
         self.assertEqual(self.call('patch', detail, {'retail_price': '1300'}).status_code, 200)
 
+    def test_bulk_editor_versions_suppliers_and_business_isolation(self):
+        from accounting.models import Contact
+
+        product = self.call('post', self.base + 'products/', {'name': 'Rice', 'retail_price': '100'}, command=uuid.uuid4()).json()['product']
+        supplier = Contact.objects.create(business=self.business, name='Supplier', is_supplier=True)
+        response = self.call('get', self.base + 'products/bulk-editor/')
+        self.assertEqual(response.status_code, 200, response.content)
+        row = response.json()['products'][0]
+        self.assertEqual(row['id'], product['id'])
+        self.assertIn('updated_at', row)
+        command = uuid.uuid4()
+        changes = {'retail_price': '120', 'supplier_id': str(supplier.pk), 'expected_updated_at': row['updated_at']}
+        detail = self.base + f"products/{product['id']}/"
+        saved = self.call('patch', detail, changes, command=command)
+        self.assertEqual(saved.status_code, 200, saved.content)
+        self.assertEqual(self.call('patch', detail, changes, command=command).status_code, 200)
+        self.assertEqual(AuditEvent.objects.filter(reference_id=command).count(), 1)
+        stale = self.call('patch', detail, {**changes, 'retail_price': '140'}, command=uuid.uuid4())
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()['error']['code'], 'record_changed')
+        other_supplier = Contact.objects.create(business=self.other_business, name='Other', is_supplier=True)
+        self.assertEqual(self.call('patch', detail, {'supplier_id': str(other_supplier.pk)}).status_code, 400)
+        self.assertEqual(Product.objects.get(pk=product['id']).supplier_id, supplier.pk)
+        self.assertEqual(self.call('get', self.base + 'products/bulk-editor/', token=self.other_token).status_code, 404)
+        from accounts.models import TeamRole, AuthSession
+        employee = User.objects.create_user(phone='01911111111')
+        role = TeamRole.objects.create(business=self.business, name='Editor', permissions=['catalog.edit'])
+        BusinessMember.objects.create(user=employee, business=self.business, role=BusinessMember.EMPLOYEE, team_role=role)
+        token = AuthSession.issue(employee)
+        restricted = self.call('get', self.base + 'products/bulk-editor/', token=token).json()
+        self.assertFalse(restricted['permissions']['costs'])
+        self.assertNotIn('purchase_price', restricted['products'][0])
+        self.assertNotIn('supplier_id', restricted['products'][0])
+        self.assertEqual(restricted['suppliers'], [])
+
+    def test_compact_combination_migration_preserves_existing_variant_identity(self):
+        from importlib import import_module
+        from types import SimpleNamespace
+        from django.apps import apps
+        from products.variants import combination_key
+
+        created = self.call('post', self.base + 'products/', {
+            'name': 'Phone', 'product_type': 'variant',
+            'attributes': [{'name': 'Storage', 'values': ['64 GB']}],
+            'variants': [{'base_unit': 'Piece', 'selections': {'Storage': '64 GB'}}],
+        }, command=uuid.uuid4())
+        self.assertEqual(created.status_code, 201, created.content)
+        variant = ProductVariant.objects.get(product_id=created.json()['product']['id'])
+        selected = [(selection.attribute, selection.value) for selection in variant.selections.select_related('attribute', 'value')]
+        raw = '|'.join(f'{attribute.pk}:{value.pk}' for attribute, value in selected)
+        ProductVariant.objects.filter(pk=variant.pk).update(combination_key=raw)
+        migration = import_module('products.migrations.0008_compact_variant_combinations')
+        migration.compact_combinations(apps, SimpleNamespace(connection=connection))
+        variant.refresh_from_db()
+        self.assertEqual(variant.combination_key, combination_key(selected))
+
     @skipUnless(connection.vendor == 'postgresql', 'Ownership triggers are PostgreSQL specific.')
     def test_database_rejects_cross_product_variant_reference(self):
         first = self.call('post', self.base + 'products/', {'name': 'First',

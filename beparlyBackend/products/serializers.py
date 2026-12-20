@@ -5,6 +5,7 @@ from django.db import models
 from django.db.models import Sum
 from rest_framework import serializers
 from accounting.formatting import decimal_text
+from accounting.models import Contact
 
 from .models import Category, Product, ProductVariant, ProductUnit, StockBatch
 
@@ -89,12 +90,14 @@ class ProductSerializer(serializers.ModelSerializer):
     id = serializers.UUIDField(required=False)
     image_url = serializers.SerializerMethodField()
     category = serializers.PrimaryKeyRelatedField(queryset=Category.objects.all(), allow_null=True, required=False)
+    supplier_id = serializers.PrimaryKeyRelatedField(source='supplier',
+        queryset=Contact.objects.all(), allow_null=True, required=False)
 
     class Meta:
         model = Product
         fields = ('id', 'name', 'product_type', 'specifications', 'description', 'sku', 'barcode', 'category', 'base_unit',
                   'purchase_price', 'retail_price', 'wholesale_price', 'image_url',
-                  'minimum_stock', 'tracking_mode', 'is_active', 'created_at', 'updated_at')
+                  'minimum_stock', 'tracking_mode', 'is_active', 'created_at', 'updated_at', 'supplier_id')
         read_only_fields = ('image_url', 'created_at', 'updated_at')
         extra_kwargs = {'sku': {'required': False, 'allow_blank': True}, 'barcode': {'required': False, 'allow_blank': True}}
 
@@ -120,6 +123,11 @@ class ProductSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('Choose an active category in this business.')
         return value
 
+    def validate_supplier_id(self, value):
+        if value and (value.business_id != self.context['business_id'] or not value.is_active or not value.is_supplier):
+            raise serializers.ValidationError('Choose an active supplier in this business.')
+        return value
+
     def validate(self, attrs):
         if self.instance and 'id' in attrs:
             raise serializers.ValidationError({'id': 'Product ID cannot be changed.'})
@@ -129,7 +137,7 @@ class ProductSerializer(serializers.ModelSerializer):
             from .barcodes import generated_barcode
             attrs['barcode'] = generated_barcode(self.instance.id)
         if self.instance and self.instance.product_type == 'variant':
-            restricted = set(attrs) - {'name', 'description', 'category', 'specifications', 'is_active'}
+            restricted = set(attrs) - {'name', 'description', 'category', 'supplier', 'specifications', 'is_active'}
             if restricted:
                 raise serializers.ValidationError({field: 'Edit this on the variant.' for field in restricted})
         if self.instance and 'product_type' in attrs and attrs['product_type'] != self.instance.product_type:
@@ -140,6 +148,10 @@ class ProductSerializer(serializers.ModelSerializer):
         for key in ('purchase_price', 'retail_price', 'wholesale_price', 'minimum_stock'):
             if attrs.get(key) is not None and attrs[key] < 0:
                 raise serializers.ValidationError({key: 'Cannot be negative.'})
+        if self.instance and attrs.get('base_unit', self.instance.base_unit) != self.instance.base_unit:
+            from stockkeeper.models import StockMovement
+            if StockMovement.objects.filter(product=self.instance).exists():
+                raise serializers.ValidationError({'base_unit': 'Historical stock uses this base unit.'})
         if self.instance and 'tracking_mode' in attrs and attrs['tracking_mode'] != self.instance.tracking_mode:
             # Stock conversion is a separate, audited command in milestone C.
             from stockkeeper.models import StockMovement

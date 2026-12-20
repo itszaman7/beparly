@@ -1,4 +1,6 @@
 """The public template contract, shared by templates, parsing and the wizard."""
+import re
+
 MAX_ROWS = 1000
 MAX_BYTES = 5 * 1024 * 1024
 
@@ -20,11 +22,24 @@ OPENING = [
     field('expiry_date', 'Expiry date', help='Use YYYY-MM-DD for expiry-tracked stock.'),
 ]
 ATTRIBUTE_PAIRS = tuple((f'attribute_{i}', f'attribute_value_{i}') for i in range(1, 9))
+
+
+def attribute_pairs(values):
+    numbers = sorted({int(match.group(1)) for key in values
+                      if (match := re.fullmatch(r'attribute_(?:value_)?([1-9][0-9]*)', key))})
+    return [(f'attribute_{number}', f'attribute_value_{number}') for number in numbers]
+
+
+def attribute_header(header):
+    match = re.fullmatch(r'(attribute|value)[ _]([1-9][0-9]*)', header, re.IGNORECASE)
+    if match:
+        return f"attribute_{'value_' if match.group(1).casefold() == 'value' else ''}{int(match.group(2))}"
+    return header
 OPTIONS = [
     option
     for i, (name, value) in enumerate(ATTRIBUTE_PAIRS, 1)
     for option in (
-        field(name, f'Attribute {i}', help='Optional. Enter the attribute name, such as Storage.'),
+        field(name, f'Attribute {i}', help='Optional. Add more Attribute / Value pairs as needed, such as Attribute 9 and Value 9.'),
         field(value, f'Value {i}', help='Enter the value for this attribute, such as 128 GB.'),
     )
 ] + [{**field(key, label), 'legacy': True} for key, label in [('color', 'Color'), ('size', 'Size')]]
@@ -57,7 +72,7 @@ SPECS = {
                             field('category_path', 'Category path'), field('description', 'Description'),
                             field('sku', 'Variant SKU', True, 'SHIRT-RED-M'), field('label', 'Variant label'),
                             *PRODUCT[2:3], *PRODUCT[5:],
-                            field('attribute.Color', 'Color', True, 'Red', help='Rename/add attribute.<name> columns; up to 8 attributes.'),
+                            field('attribute.Color', 'Color', True, 'Red', help='Rename/add attribute.<name> columns as needed.'),
                             field('attribute.Size', 'Size', True, 'M'), *OPENING, SUPPLIER]),
     'packaging': dict(label='Packaging units', description='Cartons, packs and validated unit conversions.',
                      permission='catalog.packaging', friendly=True, prerequisites='Enter the name of an existing product. Enter its attributes or choose the variant in review.', fields=[

@@ -11,7 +11,7 @@ from accounts.team_policy import allows
 from .domain import RowError, require
 from .files import MIME, parse_file, render_file
 from .models import ImportSession
-from .schema import MAX_BYTES, MAX_ROWS, SPECS
+from .schema import MAX_BYTES, MAX_ROWS, SPECS, attribute_pairs, field
 from .services import authorize_session, create_session, permitted_fields, process_batch, resolve_choice, serialize
 
 
@@ -82,6 +82,14 @@ class ImportTemplate(ImportView):
         if output not in MIME:
             raise ValueError('Choose xlsx or csv.')
         fields = permitted_fields(kind, member)
+        if kind in ('products', 'packaging') and 'attribute_count' in request.query_params:
+            count = int(request.query_params['attribute_count'])
+            fields = [f for f in fields if not attribute_pairs([f['key']])]
+            if count < 0 or len(fields) + count * 2 > 16384:
+                raise ValueError('Choose an attribute count that fits the spreadsheet column limit.')
+            for number in range(1, count + 1):
+                fields.extend([field(f'attribute_{number}', f'Attribute {number}'),
+                               field(f'attribute_value_{number}', f'Value {number}')])
         fields = [{**f, 'header': f['label'] if SPECS[kind].get('friendly') else f['key']} for f in fields]
         headers = [f['header'] for f in fields]
         sample = {f['key']: f['example'] for f in fields}

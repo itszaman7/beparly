@@ -8,7 +8,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils.exceptions import InvalidFileException
 
-from .schema import MAX_BYTES, MAX_ROWS, SPECS
+from .schema import MAX_BYTES, MAX_ROWS, SPECS, attribute_header, attribute_pairs
 
 MIME = {'csv': 'text/csv; charset=utf-8', 'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
 SAMPLE_PREFIX = '[Sample row] '
@@ -61,10 +61,9 @@ def render_file(headers, rows, output, *, instructions=None, sample=None):
                 if cell.value is not None:
                     cell.data_type = 's'
         if page.title == 'Data':
-            # Blank template input cells must preserve phone/SKU leading zeros too.
+            # Column styles preserve identifiers without allocating empty cells for every input row.
             for col in range(1, len(headers) + 1):
-                for row in range(2, MAX_ROWS + (3 if sample_row else 2)):
-                    page.cell(row, col).number_format = '@'
+                page.column_dimensions[page.cell(1, col).column_letter].number_format = '@'
     if sample_row:
         sheet.column_dimensions['A'].width = 34
         for cell in sheet[2]:
@@ -105,8 +104,6 @@ def parse_file(upload, kind, *, detect_legacy=False):
                 for index, row in enumerate(sheet.iter_rows()):
                     if index > MAX_ROWS + 1:
                         raise ValueError('A file can contain up to 1,000 rows. Split larger files.')
-                    if len(row) > 64:
-                        raise ValueError('The file has too many columns.')
                     if any(c.data_type in ('f', 'e') for c in row):
                         raise ValueError('Replace spreadsheet formulas and errors with plain values.')
                     records.append([str(c.value) if c.value is not None else '' for c in row])
@@ -119,7 +116,7 @@ def parse_file(upload, kind, *, detect_legacy=False):
     headers = [str(v).strip() for v in records[0]]
     while headers and not headers[-1]:
         headers.pop()
-    if not headers or len(headers) > 64 or len(set(headers)) != len(headers) or any(not h for h in headers):
+    if not headers or len(set(headers)) != len(headers) or any(not h for h in headers):
         raise ValueError('Column headers must be nonempty and unique.')
     if detect_legacy and kind == 'products' and any(h.casefold() in ('product_sku', 'parent sku') for h in headers):
         kind = 'variants'
@@ -128,20 +125,22 @@ def parse_file(upload, kind, *, detect_legacy=False):
                for value in (f['key'], f['label']) if not f['key'].startswith('attribute.')}
     if kind in ('products', 'variants'):
         aliases['retail price'] = 'retail_price'
-    headers = [aliases.get(header.casefold(), header) for header in headers]
+    headers = [aliases.get(header.casefold(), attribute_header(header)) for header in headers]
     if len(headers) != len(set(headers)):
         raise ValueError('Two columns refer to the same field. Keep only one.')
     # Allow a corrected rejected-row export to be uploaded again with its notes.
     metadata = {'source_row', 'error'} if headers[-2:] == ['source_row', 'error'] else set()
     allowed = {f['key'] for f in fields if not f['key'].startswith('attribute.')} | metadata
+    if kind in ('products', 'packaging'):
+        allowed.update(key for pair in attribute_pairs(headers) for key in pair)
     attrs = [h[10:] for h in headers if h.startswith('attribute.')]
     if (kind != 'variants' and attrs) or any(h not in allowed and not (kind == 'variants' and h.startswith('attribute.')) for h in headers):
         raise ValueError('Unrecognized columns. Keep the template column names unchanged.')
     required = {f['key'] for f in fields if f['required'] and not f['key'].startswith('attribute.')}
     if required - set(headers):
         raise ValueError('Missing required columns: ' + ', '.join(sorted(required - set(headers))))
-    if kind == 'variants' and (not 1 <= len(attrs) <= 8 or any(not a.strip() or len(a) > 80 for a in attrs) or len({a.casefold() for a in attrs}) != len(attrs)):
-        raise ValueError('Use one to eight unique attribute.<name> columns.')
+    if kind == 'variants' and (not attrs or any(not a.strip() or len(a) > 80 for a in attrs) or len({a.casefold() for a in attrs}) != len(attrs)):
+        raise ValueError('Use unique attribute.<name> columns with names of up to 80 characters.')
     rows = []
     sample_key = {'variants': 'product_sku', 'packaging': 'product_name'}.get(kind, 'name')
     sample_found = False

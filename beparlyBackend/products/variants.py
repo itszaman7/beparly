@@ -1,6 +1,7 @@
 """Validation and atomic construction of explicit product variants."""
 
 import uuid
+import hashlib
 
 from rest_framework import serializers
 
@@ -10,8 +11,8 @@ from .barcodes import generated_barcode
 
 
 def make_attributes(product, definitions):
-    if not isinstance(definitions, list) or not definitions or len(definitions) > 8:
-        raise serializers.ValidationError({'attributes': 'Define between one and eight attributes.'})
+    if not isinstance(definitions, list) or not definitions:
+        raise serializers.ValidationError({'attributes': 'Define at least one attribute.'})
     result = {}
     for item in definitions:
         if not isinstance(item, dict) or not isinstance(item.get('name'), str):
@@ -47,6 +48,11 @@ def selected_choices(attributes, raw):
     return selected
 
 
+def combination_key(selected):
+    canonical = '|'.join(f'{attribute.pk}:{value.pk}' for attribute, value in sorted(selected, key=lambda pair: str(pair[0].pk)))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
 def extend_choices(product, raw, attributes, actor, command_id=None):
     if not isinstance(raw, dict) or len(raw) != len(attributes) or any(not isinstance(name, str) for name in raw) or {name.casefold() for name in raw} != set(attributes):
         raise serializers.ValidationError({'selections': 'Enter one value for every existing attribute.'})
@@ -71,7 +77,7 @@ def make_variant(product, data, attributes):
     if not isinstance(data, dict):
         raise serializers.ValidationError({'variants': 'Enter a variant.'})
     selected = selected_choices(attributes, data.get('selections'))
-    key = '|'.join(f'{attribute.pk}:{value.pk}' for attribute, value in selected)
+    key = combination_key(selected)
     serializer = ProductVariantSerializer(data={key: value for key, value in data.items() if key != 'selections'})
     serializer.is_valid(raise_exception=True)
     fields = serializer.validated_data
@@ -84,7 +90,7 @@ def make_variant(product, data, attributes):
         fields['barcode'] = generated_barcode(fields['id'])
     variant = ProductVariant.objects.create(
         product=product, business_id=product.business_id, combination_key=key,
-        label=fields.get('label') or ' / '.join(value.value for _, value in selected),
+        label=fields.get('label') or ' / '.join(value.value for _, value in selected)[:180],
         **{name: value for name, value in fields.items() if name != 'label'},
     )
     VariantSelection.objects.bulk_create([
