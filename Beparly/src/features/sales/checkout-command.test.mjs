@@ -34,6 +34,11 @@ test('checkout fingerprint is stable across key order and changes with financial
   assert.equal(canonicalPayload(first), canonicalPayload(reordered));
   assert.notEqual(canonicalPayload(first), canonicalPayload({ ...first, lines: [{ ...first.lines[0], quantity: '3' }] }));
   assert.notEqual(canonicalPayload(first), canonicalPayload({ ...first, paid: '19.00' }));
+  const enteredPrice = { ...first, lines: [{ ...first.lines[0], unit_price: '12.50' }] };
+  assert.notEqual(canonicalPayload(first), canonicalPayload(enteredPrice));
+  assert.notEqual(canonicalPayload(enteredPrice), canonicalPayload({
+    ...enteredPrice, lines: [{ ...enteredPrice.lines[0], unit_price: '13.00' }],
+  }));
 });
 
 test('only confirmed or rejected checkout permits a new local command', () => {

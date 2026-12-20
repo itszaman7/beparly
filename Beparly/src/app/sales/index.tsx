@@ -196,13 +196,13 @@ function StatusPill({ status, paid, due }: { status: SaleRecord['status']; paid:
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: palette.background }, screen: { flex: 1, width: '100%', maxWidth: 860, alignSelf: 'center', backgroundColor: palette.background },
+  safe: { flex: 1, minHeight: 0, overflow: 'hidden', backgroundColor: palette.background }, screen: { flex: 1, minHeight: 0, overflow: 'hidden', width: '100%', maxWidth: 860, alignSelf: 'center', backgroundColor: palette.background },
   wideScreen: { maxWidth: 1100 },
   header: { minHeight: 76, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: spacing.lg, paddingVertical: 12, backgroundColor: palette.surface, borderBottomWidth: 1, borderBottomColor: palette.border },
   back: { width: 44, height: 44, borderRadius: 22, backgroundColor: palette.background, alignItems: 'center', justifyContent: 'center' },
   headerCopy: { flex: 1, minWidth: 0 }, title: { color: palette.ink, fontSize: 23, fontWeight: '800' }, subtitle: { color: palette.muted, fontSize: 11, marginTop: 2 },
   newSale: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 13, borderRadius: 13, backgroundColor: palette.primaryDeep }, newSaleText: { color: 'white', fontSize: 13, fontWeight: '800' },
-  page: { flex: 1 }, pageContent: { padding: spacing.lg, paddingBottom: 90, gap: 13 },
+  page: { flex: 1, minHeight: 0, overflow: 'hidden' }, pageContent: { padding: spacing.lg, paddingBottom: 90, gap: 13 },
   scanRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, scanButton: { flex: 1, minWidth: 145, minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12, borderWidth: 1, borderColor: palette.border, borderRadius: 13, backgroundColor: palette.surface },
   scanCopy: { flex: 1, minWidth: 0 }, scanTitle: { color: palette.ink, fontSize: 13, fontWeight: '700' }, scanHint: { color: palette.muted, fontSize: 10, marginTop: 2 },
   kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, kpi: { flexGrow: 1, flexBasis: '22%', minWidth: 140, minHeight: 70, flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10, borderRadius: 14, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border },

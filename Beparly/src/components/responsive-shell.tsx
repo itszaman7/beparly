@@ -99,7 +99,7 @@ const styles = StyleSheet.create({
   link: { minHeight: 43, borderRadius: 10, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12 },
   railLink: { justifyContent: 'center', paddingHorizontal: 0, minHeight: 48 }, selected: { backgroundColor: palette.primarySoft },
   linkText: { color: palette.secondary, fontSize: 13, fontWeight: '600', flexShrink: 1 }, selectedText: { color: palette.primaryDeep, fontWeight: '800' },
-  main: { flex: 1, minWidth: 0 }, navbar: { height: 70, backgroundColor: palette.surface, borderBottomWidth: 1, borderBottomColor: palette.border,
+  main: { flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' }, navbar: { height: 70, backgroundColor: palette.surface, borderBottomWidth: 1, borderBottomColor: palette.border,
     paddingHorizontal: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 16 },
   pageTitle: { color: palette.ink, fontSize: 19, fontWeight: '800', flexShrink: 1 }, navbarActions: { flexDirection: 'row', alignItems: 'center', gap: 14, flexShrink: 1 },
   businessButton: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: 240, minHeight: 44 }, businessName: { color: palette.secondary, fontSize: 13, fontWeight: '700', flexShrink: 1 },

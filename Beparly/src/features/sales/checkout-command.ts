@@ -4,7 +4,7 @@ export type CheckoutPayload = {
   account_id?: string; discount: string; discount_type: 'amount' | 'percent';
   delivery_fee?: string; billing_address?: Record<string, string>;
   delivery_address?: string; source?: string; notes?: string; invoice_date?: string;
-  lines: { product_id: string; quantity: string; variant_id?: string; unit_id?: string }[];
+  lines: { product_id: string; quantity: string; variant_id?: string; unit_id?: string; unit_price?: string }[];
   service_title?: string;
   service_charges?: { description: string; amount: string }[];
 };

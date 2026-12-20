@@ -91,6 +91,49 @@ class SalePostingTests(TestCase):
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(response.json()['sale']['total'], '18.00')
 
+    def test_missing_price_can_be_entered_by_cashier_and_is_audited_once(self):
+        from accounts.models import TeamRole
+        from audit.models import AuditEvent
+
+        employee = User.objects.create_user(phone='01812345678', first_name='Rahim')
+        role = TeamRole.objects.create(business=self.business, name='Cashier', permissions=['sales.post', 'sales.checkout_payment'])
+        BusinessMember.objects.create(business=self.business, user=employee, role=BusinessMember.EMPLOYEE, team_role=role)
+        self.product.retail_price = None
+        self.product.wholesale_price = None
+        self.product.save(update_fields=['retail_price', 'wholesale_price'])
+        self.product.variants.update(retail_price=None, wholesale_price=None)
+        for tier in ('retail', 'wholesale'):
+            command = uuid.uuid4()
+            data = self.payload(price_tier=tier, paid='25.00',
+                                lines=[{'product_id': str(self.product.pk), 'quantity': '2', 'unit_price': '12.50'}])
+            sale = create_sale(self.business, employee, command, data)
+            self.assertEqual(create_sale(self.business, employee, command, data).pk, sale.pk)
+            self.assertEqual(sale.total, Decimal('25'))
+            event = AuditEvent.objects.get(business=self.business, reference_id=command, entity_type='sale_price')
+            self.assertEqual(event.actor_id, employee.pk)
+            self.assertEqual(event.changes['employee'], 'Rahim')
+            self.assertEqual(event.changes['unit_price'], {'before': None, 'after': '12.50'})
+            self.assertEqual(event.changes['price_tier'], tier)
+        self.product.refresh_from_db()
+        self.assertIsNone(self.product.retail_price)
+        self.assertIsNone(self.product.wholesale_price)
+
+    def test_missing_price_requires_valid_input_and_failed_sale_has_no_price_log(self):
+        from audit.models import AuditEvent
+
+        self.product.variants.update(retail_price=None)
+        for price in (None, '', '0', '-1', 'bad'):
+            line = {'product_id': str(self.product.pk), 'quantity': '2'}
+            if price is not None:
+                line['unit_price'] = price
+            with self.subTest(price=price), self.assertRaises((SaleError, ValueError)):
+                create_sale(self.business, self.owner, uuid.uuid4(), self.payload(lines=[line]))
+        with self.assertRaises(ValueError):
+            create_sale(self.business, self.owner, uuid.uuid4(), self.payload(paid='2000',
+                        lines=[{'product_id': str(self.product.pk), 'quantity': '200', 'unit_price': '10'}]))
+        self.assertFalse(AuditEvent.objects.filter(business=self.business, entity_type='sale_price').exists())
+        self.assertFalse(Sale.objects.filter(business=self.business).exists())
+
     def test_checkout_enforces_assigned_shop_and_preserves_original_retry(self):
         from accounts.models import AuthSession, TeamRole
 

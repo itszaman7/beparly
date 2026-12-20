@@ -135,11 +135,12 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
             price = unit.selling_price if unit and unit.selling_price is not None else getattr(variant, f'{tier}_price')
             if price is None and quoted:
                 price = quoted.unit_price
-            if price is None:
-                raise SaleError(f'Add a {tier} price for {product.name}.')
-            default_price = amount(quoted.unit_price if quoted else price)
-            price = amount(item.get('unit_price', default_price))
-            if price != default_price and not (member and allows(member, SALES_PRICE_OVERRIDE)):
+            default_price = amount(quoted.unit_price if quoted else price) if price is not None else None
+            entered_price = item.get('unit_price')
+            if default_price is None and entered_price in (None, ''):
+                raise SaleError(f'Enter a unit price for {product.name} at checkout.')
+            price = amount(entered_price if entered_price is not None else default_price)
+            if default_price is not None and price != default_price and not (member and allows(member, SALES_PRICE_OVERRIDE)):
                 if quoted:
                     raise SaleError('Your role cannot revise a quoted price at checkout.')
                 raise PermissionDenied('Your role cannot override a sales price.')
@@ -149,7 +150,7 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
                 raise SaleError('Expired stock cannot be sold.')
             line_total = (quantity * price).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
             subtotal += line_total
-            prepared.append((product, variant, batch, quantity, base, factor, unit_name, price, line_total))
+            prepared.append((product, variant, batch, quantity, base, factor, unit_name, price, line_total, default_price))
         raw_discount = data.get('discount', '0')
         discount = amount(raw_discount, positive=False)
         if discount and controlled_checkout and not allows(member, SALES_DISCOUNT):
@@ -224,20 +225,28 @@ def create_sale(business, actor, command_id, data, *, quotation=None):
             from accounting.services import ensure_inventory_cutoff
             ensure_inventory_cutoff(business)
         cost = Decimal('0')
-        for index, (product, variant, batch, quantity, base, factor, unit_name, price, line_total) in enumerate(prepared):
+        for index, (product, variant, batch, quantity, base, factor, unit_name, price, line_total, default_price) in enumerate(prepared):
             balance = StockBalance.objects.select_for_update().filter(business=business, variant=variant, location=location, batch=batch).first()
             if not balance or balance.quantity < base:
                 raise StockError(f'Insufficient stock for {product.name} at {location.name}.')
             line_cost, portions = consume(product, variant, location, base, batch)
             cost += line_cost
             quoted = quoted_lines[index] if quotation else None
-            SaleLine.objects.create(sale=sale, product=product, variant=variant, batch=batch,
+            sale_line = SaleLine.objects.create(sale=sale, product=product, variant=variant, batch=batch,
                 product_name=quoted.product_name if quoted else product.name, variant_name=quoted.variant_name if quoted else variant.label,
                 image_url_snapshot=quoted.image_url_snapshot if quoted else snapshot_value(product.image_key),
                 sku=quoted.sku if quoted else variant.sku, unit_name=quoted.unit_name if quoted else unit_name,
                 conversion_factor=factor, quantity=quantity, base_quantity=base, unit_price=price,
                 line_total=line_total, inventory_cost=line_cost,
                 cost_layers=[{'quantity': str(portion_qty), 'unit_cost': str(unit_cost)} for portion_qty, unit_cost in portions])
+            if default_price is None or price != default_price:
+                record(business_id=business.pk, actor=actor, entity_type='sale_price', entity_id=sale_line.pk,
+                       product_id=product.pk, location_id=location.pk, subject=product.name,
+                       action='price_set', reference_id=command_id,
+                       changes={'unit_price': {'before': str(default_price) if default_price is not None else None,
+                                               'after': str(price)},
+                                'employee': actor.first_name or actor.phone, 'invoice': sale.invoice_number,
+                                'price_tier': tier, 'variant': variant.label, 'unit': unit_name})
             movement = StockMovement.objects.create(business=business, product=product, variant=variant,
                 location=location, batch=batch, type='sale', quantity_change=-base, inventory_cost=-line_cost,
                 unit_name=unit_name, conversion_factor=factor, reason=f'Sale {sale.invoice_number}',

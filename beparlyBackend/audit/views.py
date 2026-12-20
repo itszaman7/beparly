@@ -41,7 +41,7 @@ class AuditListView(APIView):
             except ValueError:
                 return error('invalid_input', 'Choose a valid location.')
         if entity_type:
-            if entity_type not in {'product', 'category', 'package', 'batch', 'location', 'stock', 'team_role', 'business_member'}:
+            if entity_type not in {'product', 'category', 'package', 'batch', 'location', 'stock', 'sale_price', 'team_role', 'business_member'}:
                 return error('invalid_input', 'Choose a valid audit type.')
             events = events.filter(entity_type=entity_type)
         try:

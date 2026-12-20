@@ -8,6 +8,7 @@ const fields: Record<string, string> = {
   minimum_stock: 'Low stock alert', tracking_mode: 'Stock tracking',
   is_active: 'Status', parent_id: 'Parent category', factor: 'Conversion',
   image: 'Photo',
+  unit_price: 'Checkout unit price',
   selling_price: 'Package price', lot_code: 'Batch number',
   manufactured_on: 'Manufacturing date', expires_on: 'Expiry date',
   type: 'Location type', address: 'Address', is_default: 'Default location',
@@ -18,6 +19,7 @@ const actionNames: Record<string, string> = {
   waste: 'Waste recorded', transfer: 'Stock transferred',
   tracking_changed: 'Stock tracking changed', image_added: 'Photo added',
   image_replaced: 'Photo replaced', image_removed: 'Photo removed',
+  price_set: 'Checkout price set',
 };
 
 const entityNames: Record<string, string> = {
@@ -35,6 +37,10 @@ export function auditTitle(event: AuditEvent) {
 }
 
 export function auditDetails(event: AuditEvent) {
+  if (event.entity_type === 'sale_price') {
+    return [event.changes.invoice, event.changes.employee, event.changes.variant, event.changes.unit]
+      .filter(value => typeof value === 'string' && value.length > 0).join(' · ');
+  }
   if (event.entity_type === 'stock') {
     const amount = event.changes.quantity_change;
     const signed = typeof amount === 'string' ? amount.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '') : '';

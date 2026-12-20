@@ -37,10 +37,10 @@ export function validateVariantDrafts(attributes: AttributeDraft[], drafts: Vari
     const sku = draft.sku.trim().toLocaleLowerCase();
     if (sku && skus.has(sku)) return 'Give each variant a different SKU.';
     if (sku) skus.add(sku);
-    if (!draft.unit.trim() || !draft.buying.trim() || !draft.selling.trim() ||
-      !validDecimal(draft.buying, 2) || !validDecimal(draft.selling, 2) ||
+    if (!draft.unit.trim() || !draft.buying.trim() ||
+      !validDecimal(draft.buying, 2) || !validDecimal(draft.selling, 2, true) ||
       !validDecimal(draft.wholesale, 2, true) || !validDecimal(draft.minimum, 3) ||
-      !validDecimal(draft.opening, 3, true)) return 'Enter a unit and valid buying and selling prices for every variant.';
+      !validDecimal(draft.opening, 3, true)) return 'Enter a unit, buying price, and valid optional selling prices for every variant.';
     if (Number(draft.opening) > 0 && !(draft.locationId ?? defaultLocationId)) return 'Choose a stock location for opening stock.';
     if (Number(draft.opening) > 0 && draft.tracking !== 'simple' &&
       (!draft.lot.trim() || draft.tracking === 'expiry' && !/^\d{4}-\d{2}-\d{2}$/.test(draft.expiry)))
@@ -58,7 +58,7 @@ export function variantInputs(drafts: VariantDraft[], defaultLocationId: number 
   return drafts.map((draft) => ({ id: draft.id,
     selections: Object.fromEntries(Object.entries(draft.selections).map(([name, value]) => [name, value.trim()])),
     sku: draft.sku.trim(), barcode: draft.barcode.trim(), base_unit: draft.unit.trim(),
-    purchase_price: draft.buying.trim(), retail_price: draft.selling.trim(), wholesale_price: draft.wholesale.trim() || null,
+    purchase_price: draft.buying.trim(), retail_price: draft.selling.trim() || null, wholesale_price: draft.wholesale.trim() || null,
     minimum_stock: draft.minimum.trim(), tracking_mode: draft.tracking,
     ...(Number(draft.opening) > 0 ? { opening_stock: { quantity: draft.opening, unit_cost: draft.buying.trim(),
       location_id: (draft.locationId ?? defaultLocationId)!,
@@ -154,7 +154,7 @@ export function VariantFields({ attributes, setAttributes, drafts, setDrafts, lo
     <AddButton label="Add attribute" onPress={() => setAttributeOpen(true)} />
     {drafts.map((item) => <Pressable key={item.id} accessibilityRole="button" onPress={() => { setMoreOpen(false); setDraft({ ...item, selections: { ...item.selections } }); }} style={styles.variantSummary}>
       <View style={{ flex: 1 }}><Text style={styles.summaryTitle}>{attributes.map(({ name }) => item.selections[name]).filter(Boolean).join(' / ') || 'Variant'}</Text>
-        <Text style={styles.summaryText}>SKU {item.sku || 'Auto'} · Buying ৳{item.buying} · Selling ৳{item.selling}</Text></View>
+        <Text style={styles.summaryText}>SKU {item.sku || 'Auto'} · Buying ৳{item.buying} · {item.selling ? `Selling ৳${item.selling}` : 'Price at checkout'}</Text></View>
       <AppSymbol name="edit" size={19} color={palette.primary} />
     </Pressable>)}
     <AddButton label="Add variant" onPress={() => {
@@ -173,7 +173,7 @@ export function VariantFields({ attributes, setAttributes, drafts, setDrafts, lo
       <View style={styles.subheading}><AppSymbol name="price" size={19} color={palette.primary} /><Text style={styles.subheadingText}>Prices</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="About variant prices" onPress={() => toast.info('Each variant has its own buying and selling price in BDT.')} style={styles.iconButton}><AppSymbol name="info" size={18} color={palette.secondary} /></Pressable></View>
       <Field label="Buying price (৳) *" value={draft?.buying ?? ''} onChange={(buying) => edit({ buying })} numeric />
-      <Field label="Selling price (৳) *" value={draft?.selling ?? ''} onChange={(selling) => edit({ selling })} numeric />
+      <Field label="Selling price (৳)" value={draft?.selling ?? ''} onChange={(selling) => edit({ selling })} placeholder="Enter at checkout if blank" numeric />
       <View style={styles.subheading}><AppSymbol name="stock" size={19} color={palette.primary} /><Text style={styles.subheadingText}>Stock</Text></View>
       <StockUnitPicker value={draft?.unit ?? 'Piece'} onChange={(unit) => edit({ unit })} inline />
       <TrackingPicker value={draft?.tracking ?? 'simple'} onChange={(tracking) => edit({ tracking })} />
