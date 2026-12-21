@@ -143,6 +143,32 @@ class LocationApiTests(TestCase):
         self.assertFalse(MoneyAccount.objects.get(shop=inactive).is_active)
         self.assertFalse(MoneyAccount.objects.filter(shop=warehouse).exists())
 
+    def test_transfer_list_is_atomic_authorized_and_retry_safe(self):
+        target = StockLocation.objects.create(business=self.business, name='Store')
+        lines = []
+        for name in ['Tea', 'Coffee']:
+            product = Product.objects.create(business=self.business, name=name, sku=name, base_unit='Piece')
+            receive(product, self.default, Decimal('3'), Decimal('2'), self.owner, uuid.uuid4())
+            lines.append({'product_id': str(product.pk), 'quantity': '2'})
+        command = str(uuid.uuid4())
+
+        def post(token):
+            return self.client.post(f'/api/v1/businesses/{self.business.pk}/stock/transfers/',
+                data=json.dumps({'location_id': self.default.pk, 'destination_id': target.pk, 'lines': lines}),
+                content_type='application/json', HTTP_AUTHORIZATION=f'Bearer {token}', HTTP_X_COMMAND_ID=command)
+
+        self.assertEqual(post(self.outsider_token).status_code, 404)
+        lines[1]['quantity'] = '4'
+        self.assertEqual(post(self.owner_token).status_code, 409)
+        self.assertFalse(StockBalance.objects.filter(location=target).exists())
+        lines[1]['quantity'] = '1'
+        response = post(self.owner_token)
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(post(self.owner_token).json(), response.json())
+        self.assertEqual(StockMovement.objects.filter(type='transfer').count(), 4)
+        self.assertCountEqual(StockBalance.objects.filter(location=target).values_list('quantity', flat=True), [2, 1])
+        self.assertCountEqual(StockBalance.objects.filter(location=self.default).values_list('quantity', flat=True), [1, 2])
+
     def test_default_location_for_each_business_and_list_isolation(self):
         self.assertEqual(StockLocation.objects.filter(business=self.business, is_default=True).count(), 1)
         self.assertEqual(StockLocation.objects.filter(business=self.other_business, is_default=True).count(), 1)
@@ -297,7 +323,7 @@ class LocationApiTests(TestCase):
         self.assertEqual(self.request('patch', permission_path, self.owner_token,
                                       {'can_manage_locations': False}).status_code, 200)
         self.assertEqual(self.request('post', self.list_path, self.staff_token,
-                                      {'name': 'Blocked', 'type': 'shop'}).status_code, 403)
+                                      {'name': 'Blocked', 'type': 'shop', 'address': 'Dhaka'}).status_code, 403)
         revoked = self.request('patch', permission_path, self.owner_token, {'can_post_stock': False})
         self.assertEqual(revoked.status_code, 200)
         self.assertFalse(revoked.json()['employee']['can_post_stock'])

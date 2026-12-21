@@ -11,7 +11,7 @@ import { RefreshableScrollView } from '@/components/refreshable-scroll-view';
 import { palette, radius, spacing } from '@/constants/design-system';
 import { useAuth } from '@/features/auth/auth-context';
 import { queueStock } from '@/features/products/product-outbox';
-import { api, ApiError, type Product, type Variant, type ProductUnit, type StockBatch, type StockLocation, type ProductMovement } from '@/services/api';
+import { api, ApiError, type Product, type Variant, type ProductUnit, type StockBatch, type StockLocation, type ProductMovement, type TransferLine } from '@/services/api';
 
 const uuid = () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.floor(Math.random() * 16); return (c === 'x' ? r : (r & 3) | 8).toString(16); });
 const milli = (value: string) => { const [whole, part = ''] = value.split('.'); return BigInt(whole) * 1000n + BigInt(part.padEnd(3, '0')); };
@@ -165,6 +165,8 @@ export function StockActionScreen({ kind }: { kind: 'waste' | 'transfer' }) {
   const { id, productId, variantId } = useLocalSearchParams<{ id: string; productId?: string; variantId?: string }>();
   const { session } = useAuth(); const token = session?.token; const businessId = session?.account?.business.id;
   const [products, setProducts] = useState<Product[]>([]); const [locations, setLocations] = useState<StockLocation[]>([]);
+  const [items, setItems] = useState<{ line: TransferLine; label: string; base: string }[]>([]);
+  const [retry, setRetry] = useState('');
   const [productSearch, setProductSearch] = useState('');
   const [selected, setSelected] = useState(productId ?? ''); const [source, setSource] = useState(Number(id) || 0); const [destination, setDestination] = useState(0);
   const [variants, setVariants] = useState<Variant[]>([]); const [selectedVariant, setSelectedVariant] = useState(variantId ?? '');
@@ -189,18 +191,29 @@ export function StockActionScreen({ kind }: { kind: 'waste' | 'transfer' }) {
   }, [token, businessId]));
   useEffect(() => {
     if (!token || !businessId) return;
+    let current = true;
     const timer = setTimeout(() => {
       void api.products(token, businessId, { search: productSearch, active: 'true' }).then(async ({ products: value }) => {
-        if (selected && !value.some((item) => item.id === selected)) setProducts([(await api.product(token, businessId, selected)).product, ...value]); else setProducts(value);
-      }).catch(() => toast.error('Could not find products. Try again.'));
+        const results = selected && !value.some(item => item.id === selected)
+          ? [(await api.product(token, businessId, selected)).product, ...value] : value;
+        if (current) setProducts(results);
+      }).catch(() => { if (current) toast.error('Could not find products. Try again.'); });
     }, 250);
-    return () => clearTimeout(timer);
+    return () => { current = false; clearTimeout(timer); };
   }, [token, businessId, selected, productSearch]);
   useFocusEffect(useCallback(() => {
     if (!token || !businessId || !selected) return;
-    void api.product(token, businessId, selected).then(({ variants: rows }) => setVariants(rows ?? [])).catch(() => {});
-    void api.productUnits(token, businessId, selected, selectedVariant || undefined).then(({ units: value }) => setUnits(value)).catch(() => {});
-    void api.productBatches(token, businessId, selected, selectedVariant || undefined).then(({ batches: value }) => setBatches(value)).catch(() => {});
+    let current = true;
+    void api.product(token, businessId, selected).then(({ variants }) => {
+      if (current) setVariants(variants ?? []);
+    }).catch(() => { if (current) toast.error('Could not load variants.'); });
+    void api.productUnits(token, businessId, selected, selectedVariant || undefined).then(({ units }) => {
+      if (current) setUnits(units);
+    }).catch(() => {});
+    void api.productBatches(token, businessId, selected, selectedVariant || undefined).then(({ batches }) => {
+      if (current) setBatches(batches);
+    }).catch(() => {});
+    return () => { current = false; };
   }, [token, businessId, selected, selectedVariant]));
   const product = products.find((item) => item.id === selected);
   const activeVariant = selectedVariant ? variants.find((item) => item.id === selectedVariant) : product;
@@ -210,28 +223,78 @@ export function StockActionScreen({ kind }: { kind: 'waste' | 'transfer' }) {
   const chosenBatch = batches.find((item) => item.id === batchId && item.location_id === source);
   const availableBatches = batches.filter((item) => item.location_id === source && Number(item.physical) > 0);
   const toggleChoice = (choice: typeof openChoice) => setOpenChoice((current) => current === choice ? null : choice);
+  function currentItem() {
+    if (!product || !activeVariant || (product.product_type === 'variant' && !selectedVariant)
+      || !/^\d+(\.\d{1,3})?$/.test(quantity) || Number(quantity) <= 0
+      || (activeVariant.tracking_mode !== 'simple' && !batchId)) {
+      throw new Error('Choose a product, variant, batch if needed, and a positive quantity.');
+    }
+    const line = { product_id: selected, variant_id: selectedVariant || undefined, quantity,
+      batch_id: batchId || undefined, unit_id: unitId || undefined };
+    const label = [product.name, variants.find(v => v.id === selectedVariant)?.label,
+      batches.find(b => b.id === batchId)?.lot_code, quantity + ' ' + (units.find(u => u.id === unitId)?.name ?? activeVariant.base_unit)].filter(Boolean).join(' / ');
+    return { line, label, base: baseQuantity(quantity, unitId, units) };
+  }
+
+  function addItem() {
+    try {
+      const item = currentItem();
+      setItems([...items, item]);
+      setOpenChoice(null);
+      setSelected(''); setSelectedVariant(''); setQuantity(''); setProductSearch('');
+      setVariants([]); setBatchId(''); setUnitId(''); setBatches([]); setUnits([]);
+    } catch (error) { if (error instanceof Error) toast.error(error.message); }
+  }
+
   async function save() {
-    if (!token || !businessId || !selected || !source || product?.product_type === 'variant' && !selectedVariant || !/^\d+(\.\d{1,3})?$/.test(quantity) || Number(quantity) <= 0 || activeVariant?.tracking_mode !== 'simple' && !batchId || kind === 'transfer' && (!destination || destination === source)) { toast.error('Choose product, variant, location, batch if needed, and a valid quantity.'); return; }
+    if (busy || !token || !businessId) return;
+    if (!source || (kind === 'transfer' && (!destination || destination === source))) {
+      toast.error('Choose the stock locations.'); return;
+    }
     if (session?.account?.role === 'employee' && session.account.uses_legacy_access === false
         && !session.account.permissions?.includes(`stock.${kind}`)) { toast.error('Your role cannot make this stock change.'); return; }
-    setBusy(true);
-    const command = uuid();
+    let rows;
     try {
-      const common = { product_id: selected, ...(selectedVariant ? { variant_id: selectedVariant } : {}), location_id: source, quantity, ...(batchId ? { batch_id: batchId } : {}), ...(unitId ? { unit_id: unitId } : {}) };
+      rows = selected || quantity || !items.length ? [...items, currentItem()] : items;
+    } catch (error) { if (error instanceof Error) toast.error(error.message); return; }
+    const command = retry || uuid();
+    const common = { ...rows[0].line, location_id: source };
+    setBusy(true);
+    try {
       if (kind === 'waste') await api.waste(token, businessId, { ...common, reason }, command);
-      else await api.transfer(token, businessId, { ...common, destination_id: destination }, command);
+      else if (rows.length === 1) await api.transfer(token, businessId, { ...common, destination_id: destination }, command);
+      else await api.transferList(token, businessId, {
+        location_id: source, destination_id: destination, lines: rows.map(item => item.line),
+      }, command);
       toast.success(kind === 'waste' ? 'Waste recorded.' : 'Stock transferred.');
       leaveStockScreen(id);
-    } catch (cause) { if (cause instanceof ApiError && cause.status === 0) {
-      try { const common = { product_id: selected, ...(selectedVariant ? { variant_id: selectedVariant } : {}), location_id: source, quantity, ...(batchId ? { batch_id: batchId } : {}), ...(unitId ? { unit_id: unitId } : {}) };
-        await queueStock(session?.user.id ?? 0, command, businessId, kind, kind === 'waste' ? { ...common, reason } : { ...common, destination_id: destination }, baseQuantity(quantity, unitId, units));
-        toast.info('Stock change pending sync.'); leaveStockScreen(id);
-      } catch (storageError) { toast.error(storageError instanceof Error ? storageError.message : 'Could not save offline.'); }
-    } else toast.error(cause instanceof Error ? cause.message : 'Could not post stock change.'); }
-    finally { setBusy(false); }
+    } catch (cause) {
+      if (rows.length > 1 && (!(cause instanceof ApiError) || cause.status < 400 || cause.status >= 500)) {
+        setRetry(command);
+        toast.error('Transfer unconfirmed. Reconnect and retry here.');
+      } else if (cause instanceof ApiError && cause.status === 0) {
+        try {
+          await queueStock(session?.user.id ?? 0, command, businessId, kind, kind === 'waste' ? { ...common, reason } : { ...common, destination_id: destination }, rows[0].base);
+          toast.info('Stock change pending sync.'); leaveStockScreen(id);
+        } catch (storageError) { toast.error(storageError instanceof Error ? storageError.message : 'Could not save offline.'); }
+      } else {
+        setRetry('');
+        toast.error(cause instanceof Error ? cause.message : 'Could not post stock change.');
+      }
+    } finally { setBusy(false); }
   }
+  const count = items.length + Number(!!selected);
   if (kind === 'transfer') return <Page title="Transfer Stock"><RefreshableScrollView onRefresh={refreshChoices} style={{ flex: 1 }} contentContainerStyle={styles.transferBody} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
     <Text style={styles.transferIntro}>Move stock from one location to another.</Text>
+    <View pointerEvents={busy || retry ? 'none' : 'auto'} style={styles.transferSection}>
+    {items.length > 0 && <>
+      <Text style={styles.transferSectionTitle}>Transfer list ({items.length})</Text>
+      {items.map(({ label }, index) => <View key={index} style={styles.card}>
+        <Text>{index + 1}. {label}</Text>
+        <Pressable hitSlop={8} onPress={() => setItems(items.filter((_, i) => i !== index))}><Text style={styles.error}>Remove</Text></Pressable>
+      </View>)}
+      <Text style={styles.choiceDetail}>Remove all items to change the source. Multiple items require a connection.</Text>
+    </>}
 
     <View style={styles.transferSection}>
       <Text style={styles.transferSectionTitle}>Product *</Text>
@@ -255,7 +318,7 @@ export function StockActionScreen({ kind }: { kind: 'waste' | 'transfer' }) {
     <View style={styles.transferSection}>
       <Text style={styles.transferSectionTitle}>Move between locations *</Text>
       <View style={styles.routeCard}>
-        <View style={styles.routeRow}><View style={[styles.routeMarker, styles.routeMarkerFrom]}><Text style={styles.routeMarkerText}>A</Text></View><View style={styles.routeContent}><Text style={styles.routeLabel}>FROM</Text><Pressable accessibilityRole="button" accessibilityLabel="Choose source location" accessibilityState={{ expanded: openChoice === 'source' }} onPress={() => toggleChoice('source')} style={styles.routeChoice}><Text style={sourceLocation ? styles.routeValue : styles.choicePlaceholder}>{sourceLocation?.name ?? 'Choose a location'}</Text><AppSymbol name="down" size={19} color={palette.secondary} /></Pressable></View></View>
+        <View style={styles.routeRow}><View style={[styles.routeMarker, styles.routeMarkerFrom]}><Text style={styles.routeMarkerText}>A</Text></View><View style={styles.routeContent}><Text style={styles.routeLabel}>FROM</Text><Pressable accessibilityRole="button" accessibilityLabel="Choose source location" accessibilityState={{ expanded: openChoice === 'source' }} disabled={items.length > 0} onPress={() => toggleChoice('source')} style={styles.routeChoice}><Text style={sourceLocation ? styles.routeValue : styles.choicePlaceholder}>{sourceLocation?.name ?? 'Choose a location'}</Text><AppSymbol name="down" size={19} color={palette.secondary} /></Pressable></View></View>
         {openChoice === 'source' && <View style={styles.routeOptions}>{locations.map((item) => <Pressable key={item.id} onPress={() => { setSource(item.id); if (destination === item.id) setDestination(0); setBatchId(''); setOpenChoice(null); }} style={styles.choiceOption}><Text style={styles.choiceOptionTitle}>{item.name}</Text><Text style={styles.choiceDetail}>{item.type === 'warehouse' ? 'Warehouse' : 'Shop'}</Text>{source === item.id && <AppSymbol name="activate" size={19} color={palette.primaryDeep} />}</Pressable>)}{!locations.length && <Text style={styles.choiceEmpty}>No active locations available.</Text>}</View>}
         <View style={styles.routeDivider}><View style={styles.routeLine} /><View style={styles.routeArrow}><AppSymbol name="down" size={17} color={palette.primaryDeep} /></View><View style={styles.routeLine} /></View>
         <View style={styles.routeRow}><View style={[styles.routeMarker, styles.routeMarkerTo]}><Text style={styles.routeMarkerText}>B</Text></View><View style={styles.routeContent}><Text style={styles.routeLabel}>TO</Text><Pressable accessibilityRole="button" accessibilityLabel="Choose destination location" accessibilityState={{ expanded: openChoice === 'destination' }} onPress={() => toggleChoice('destination')} style={styles.routeChoice}><Text style={destinationLocation ? styles.routeValue : styles.choicePlaceholder}>{destinationLocation?.name ?? 'Choose a location'}</Text><AppSymbol name="down" size={19} color={palette.secondary} /></Pressable></View></View>
@@ -265,14 +328,19 @@ export function StockActionScreen({ kind }: { kind: 'waste' | 'transfer' }) {
 
     <View style={styles.transferSection}>
       <Text style={styles.transferSectionTitle}>Quantity *</Text>
-      <View style={styles.quantityRow}><TextInput style={styles.quantityInput} placeholder="0" placeholderTextColor={palette.muted} keyboardType="decimal-pad" value={quantity} onChangeText={setQuantity} accessibilityLabel="Quantity to transfer" />
+      <View style={styles.quantityRow}><TextInput style={styles.quantityInput} placeholder="0" placeholderTextColor={palette.muted} keyboardType="decimal-pad" editable={!busy && !retry} value={quantity} onChangeText={setQuantity} accessibilityLabel="Quantity to transfer" />
         <Pressable accessibilityRole="button" accessibilityLabel="Choose unit" accessibilityState={{ expanded: openChoice === 'unit' }} onPress={() => units.length && toggleChoice('unit')} style={styles.unitChoice}><Text style={styles.unitValue}>{chosenUnit?.name ?? product?.base_unit ?? 'Unit'}</Text>{units.length > 0 && <AppSymbol name="down" size={18} color={palette.secondary} />}</Pressable></View>
       {openChoice === 'unit' && <View style={styles.choiceList}><Pressable onPress={() => { setUnitId(''); setOpenChoice(null); }} style={styles.choiceOption}><Text style={styles.choiceOptionTitle}>{product?.base_unit ?? 'Base unit'}</Text></Pressable>{units.map((item) => <Pressable key={item.id} onPress={() => { setUnitId(item.id); setOpenChoice(null); }} style={styles.choiceOption}><Text style={styles.choiceOptionTitle}>{item.name}</Text><Text style={styles.choiceDetail}>= {item.factor} {product?.base_unit}</Text></Pressable>)}</View>}
       {activeVariant && activeVariant.tracking_mode !== 'simple' && <><Text style={styles.transferFieldLabel}>Batch</Text><Pressable accessibilityRole="button" accessibilityLabel="Choose batch" accessibilityState={{ expanded: openChoice === 'batch' }} onPress={() => toggleChoice('batch')} style={styles.choiceField}><View style={styles.choiceContent}><Text style={chosenBatch ? styles.choiceValue : styles.choicePlaceholder}>{chosenBatch?.lot_code ?? 'Choose a batch at the source'}</Text></View><AppSymbol name="down" size={20} color={palette.secondary} /></Pressable>
         {openChoice === 'batch' && <View style={styles.choiceList}>{availableBatches.map((item) => <Pressable key={item.id} onPress={() => { setBatchId(item.id); setOpenChoice(null); }} style={styles.choiceOption}><Text style={styles.choiceOptionTitle}>{item.lot_code}</Text><Text style={styles.choiceDetail}>{item.physical} available{item.expires_on ? ` · Expires ${item.expires_on}` : ''}</Text></Pressable>)}{!availableBatches.length && <Text style={styles.choiceEmpty}>No batches with stock at this location.</Text>}</View>}
       </>}
     </View>
-    <Pressable disabled={busy} onPress={() => void save()} style={[styles.transferAction, busy && styles.transferActionBusy]} accessibilityRole="button"><Text style={styles.actionText}>{busy ? 'Transferring…' : 'Transfer stock'}</Text><AppSymbol name="chevron" size={19} color={palette.surface} /></Pressable>
+    {!!selected && <Pressable style={styles.card} onPress={addItem}>
+      <Text style={styles.link}>+ Add to transfer list</Text>
+    </Pressable>}
+    </View>
+    {!!retry && <Text style={styles.error}>Transfer unconfirmed. Retry here to avoid moving stock twice.</Text>}
+    <Pressable disabled={busy} onPress={() => void save()} style={[styles.transferAction, busy && styles.transferActionBusy]} accessibilityRole="button"><Text style={styles.actionText}>{busy ? 'Transferring…' : retry ? 'Retry transfer' : count > 1 ? `Transfer ${count} items` : 'Transfer stock'}</Text><AppSymbol name="chevron" size={19} color={palette.surface} /></Pressable>
   </RefreshableScrollView></Page>;
   return <Page title={kind === 'waste' ? 'Record Waste' : 'Transfer Stock'}><RefreshableScrollView onRefresh={refreshChoices} style={{ flex: 1 }} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
     <Text style={styles.name}>Product *</Text><TextInput style={styles.input} placeholder="Search name, SKU or barcode" value={productSearch} onChangeText={setProductSearch} />{products.map((item) => <Pressable key={item.id} onPress={() => { setSelected(item.id); setSelectedVariant(''); setBatchId(''); setUnitId(''); }} style={[styles.card, selected === item.id && styles.selected]}><Text>{item.name}</Text></Pressable>)}
@@ -280,7 +348,7 @@ export function StockActionScreen({ kind }: { kind: 'waste' | 'transfer' }) {
     <Text style={styles.name}>From location *</Text>{locations.map((item) => <Pressable key={item.id} onPress={() => setSource(item.id)} style={[styles.card, source === item.id && styles.selected]}><Text>{item.name}</Text></Pressable>)}
     {units.length > 0 && <><Text style={styles.name}>Unit</Text><Pressable onPress={() => setUnitId('')} style={[styles.card, !unitId && styles.selected]}><Text>{product?.base_unit}</Text></Pressable>{units.map((item) => <Pressable key={item.id} onPress={() => setUnitId(item.id)} style={[styles.card, unitId === item.id && styles.selected]}><Text>{item.name} = {item.factor} {product?.base_unit}</Text></Pressable>)}</>}
     {activeVariant && activeVariant.tracking_mode !== 'simple' && <><Text style={styles.name}>Batch *</Text>{batches.filter((item) => item.location_id === source && Number(item.physical) > 0).map((item) => <Pressable key={item.id} onPress={() => setBatchId(item.id)} style={[styles.card, batchId === item.id && styles.selected]}><Text>{item.lot_code} · {item.physical} physical{item.expires_on ? ` · ${item.expires_on}` : ''}</Text></Pressable>)}</>}
-    <Text style={styles.name}>Quantity *</Text><TextInput style={styles.input} placeholder="Enter quantity" keyboardType="decimal-pad" value={quantity} onChangeText={setQuantity} />
+    {!!selected && <><Text style={styles.name}>Quantity *</Text><TextInput style={styles.input} placeholder="Enter quantity" keyboardType="decimal-pad" editable={!busy && !retry} value={quantity} onChangeText={setQuantity} /></>}
     {kind === 'waste' && <><Text style={styles.name}>Reason *</Text>{['damaged', 'broken', 'spoiled', 'expired', 'lost', 'other'].map((value) => <Pressable key={value} onPress={() => setReason(value)} style={[styles.card, reason === value && styles.selected]}><Text>{value[0].toUpperCase() + value.slice(1)}</Text></Pressable>)}</>}
     <Pressable disabled={busy} onPress={() => void save()} style={styles.action}><Text style={styles.actionText}>{busy ? 'Posting…' : kind === 'waste' ? 'Record Waste' : 'Transfer Stock'}</Text></Pressable>
   </RefreshableScrollView></Page>;

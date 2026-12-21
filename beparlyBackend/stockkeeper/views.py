@@ -18,7 +18,7 @@ from accounting.services import (
 )
 from audit.services import differences, record, snapshot
 
-from .models import StockLocation
+from .models import StockLocation, StockCommand
 from .models import CostLayer, StockBalance, StockMovement
 from .services import StockError, manual_receive, validate_location, post_waste, post_transfer, post_adjustment, fefo_batches, convert_tracking, validate_sale_batch, resolve_variant
 from products.models import Product, ProductVariant, StockBatch
@@ -409,6 +409,16 @@ class TransferInput(StockDeductionInput):
     destination_id = serializers.IntegerField()
 
 
+class TransferLine(StockDeductionInput):
+    location_id = None
+
+
+class TransferListInput(serializers.Serializer):
+    location_id = serializers.IntegerField()
+    destination_id = serializers.IntegerField()
+    lines = TransferLine(many=True, allow_empty=False)
+
+
 class AdjustmentInput(StockDeductionInput):
     increase = serializers.BooleanField()
     unit_cost = serializers.DecimalField(max_digits=14, decimal_places=4, min_value=0, required=False)
@@ -430,6 +440,8 @@ def stock_command_context(request, business_id, serializer_class, grant):
     serializer = serializer_class(data=request.data)
     if not serializer.is_valid():
         return None, None, None, JsonResponse({'error': {'code': 'invalid_input', 'message': 'Check stock fields.', 'fields': serializer.errors}}, status=400)
+    if serializer_class is TransferListInput:
+        return None, serializer.validated_data, command_id, None
     product = Product.objects.filter(business_id=business_id, pk=serializer.validated_data['product_id']).first()
     if not product:
         return None, None, None, error('not_found', 'Product not found.', 404)
@@ -496,17 +508,44 @@ class TransferCommand(APIView):
     permission_classes = []
 
     def post(self, request, business_id):
-        product, values, command_id, problem = stock_command_context(request, business_id, TransferInput, STOCK_TRANSFER)
+        multiple = isinstance(request.data, dict) and 'lines' in request.data
+        product, values, command_id, problem = stock_command_context(
+            request, business_id, TransferListInput if multiple else TransferInput, STOCK_TRANSFER)
         if problem:
             return problem
+        actor = current_session(request).user
         try:
-            source = validate_location(business_id, values['location_id'])
-            destination = validate_location(business_id, values['destination_id'])
-            batch = StockBatch.objects.filter(variant=values['variant'], pk=values['batch_id']).first() if values.get('batch_id') else None
-            if values.get('batch_id') and not batch:
-                raise StockError('Choose a batch for this variant.')
-            result = post_transfer(product, source, destination, values['quantity'], current_session(request).user,
-                                   command_id, batch, values.get('unit_id'), values['variant'])
+            with transaction.atomic():
+                Business.objects.select_for_update().get(pk=business_id)
+                prior = StockCommand.objects.filter(business_id=business_id, command_id=command_id).first()
+                if prior:
+                    return JsonResponse(prior.result, status=201)
+                source = validate_location(business_id, values['location_id'])
+                destination = validate_location(business_id, values['destination_id'])
+                results = []
+                for index, line in enumerate(values['lines'] if multiple else [values], 1):
+                    if multiple:
+                        product = Product.objects.filter(business_id=business_id, pk=line['product_id']).first()
+                        if not product:
+                            raise StockError(f'Item {index}: Product not found.')
+                    try:
+                        variant = line.get('variant') or resolve_variant(product, line.get('variant_id'))
+                        batch = None
+                        if line.get('batch_id'):
+                            batch = StockBatch.objects.filter(variant=variant, pk=line['batch_id']).first()
+                            if not batch:
+                                raise StockError('Choose a batch for this variant.')
+                        results.append(post_transfer(
+                            product, source, destination, line['quantity'], actor,
+                            uuid.uuid4() if multiple else command_id, batch, line.get('unit_id'), variant))
+                    except StockError as exc:
+                        if multiple:
+                            raise StockError(f'Item {index} ({product.name}): {exc}') from exc
+                        raise
+                result = results[0]
+                if multiple:
+                    result = {'reference_id': str(command_id), 'lines': results}
+                    StockCommand.objects.create(business_id=business_id, command_id=command_id, result=result)
         except StockError as exc:
             return error('invalid_stock', str(exc), 409)
         return JsonResponse(result, status=201)

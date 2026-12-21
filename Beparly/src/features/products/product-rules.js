@@ -15,4 +15,11 @@ function formatBdt(value, showCurrencySymbol = currencySymbolVisible) {
   return `${showCurrencySymbol ? '৳' : ''}${grouped}.${fractional.padEnd(2, '0').slice(0, 2)}`;
 }
 
-module.exports = { validDecimal, formatBdt, setCurrencySymbolVisible, currencySymbol };
+function mergeProductPage(previous, incoming, page) {
+  const rows = new Map();
+  if (page > 1) for (const row of previous) rows.set(row.id, row);
+  for (const row of incoming) rows.set(row.id, row);
+  return [...rows.values()];
+}
+
+module.exports = { validDecimal, mergeProductPage, formatBdt, setCurrencySymbolVisible, currencySymbol };

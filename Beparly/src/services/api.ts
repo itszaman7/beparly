@@ -483,6 +483,8 @@ export const api = {
     request<{ batch: StockBatch }>(`businesses/${businessId}/products/${id}/batches/`, 'POST', data, token),
   waste: (token: string, businessId: number, data: { product_id: string; variant_id?: string; location_id: number; quantity: string; reason: string; batch_id?: string; unit_id?: string }, commandId: string) =>
     request<{ movement_id: string }>(`businesses/${businessId}/stock/waste/`, 'POST', data, token, commandId),
+  transferList: (token: string, businessId: number, data: { location_id: number; destination_id: number; lines: TransferLine[] }, commandId: string) =>
+    request<{ reference_id: string }>(`businesses/${businessId}/stock/transfers/`, 'POST', data, token, commandId),
   transfer: (token: string, businessId: number, data: { product_id: string; variant_id?: string; location_id: number; destination_id: number; quantity: string; batch_id?: string; unit_id?: string }, commandId: string) =>
     request<{ reference_id: string }>(`businesses/${businessId}/stock/transfers/`, 'POST', data, token, commandId),
   fefo: (token: string, businessId: number, id: string, locationId: number) =>
@@ -575,4 +577,12 @@ export const api = {
   },
   batchDocumentUrl: (businessId: number, type: 'sale' | 'purchase', kind: 'invoice' | 'label' | 'summary' | 'challan', ids: string[], output?: 'print' | 'share') =>
     `${apiBaseUrl()}/api/v1/businesses/${businessId}/${type === 'sale' ? 'sales' : 'purchases'}/batch/documents/${kind}/?${ids.map(id => `id=${encodeURIComponent(id)}`).join('&')}${output ? `&output=${output}` : ''}`,
+};
+
+export type TransferLine = {
+  product_id: string;
+  variant_id?: string;
+  quantity: string;
+  batch_id?: string;
+  unit_id?: string;
 };

@@ -17,7 +17,7 @@ import { TABLET_WIDTH } from '@/constants/responsive';
 import { useAuth } from '@/features/auth/auth-context';
 import { MediaPicker } from '@/features/media/media-picker';
 import { cancelProduct, cancelStock, correctStock, legacyPendingCount, pendingProducts, pendingStock, queueProduct, stageProductImage, syncProducts, syncStock } from '@/features/products/product-outbox';
-import { formatBdt, validDecimal } from '@/features/products/product-rules';
+import { formatBdt, mergeProductPage, validDecimal } from '@/features/products/product-rules';
 import { StockUnitPicker, TrackingPicker } from '@/features/products/product-options';
 import { ProductTypeToggle } from '@/features/products/product-type-toggle';
 import { newVariantDraft, SimpleAttributes, validateVariantDrafts, variantAttributes, variantInputs, VariantFields, type AttributeDraft, type SimpleAttribute, type VariantDraft } from '@/features/products/variant-fields';
@@ -74,9 +74,10 @@ export function ProductListScreen() {
   const [sort, setSort] = useState<NonNullable<ProductListOptions['sort']>>('name');
   const [filterOpen, setFilterOpen] = useState(false); const [sortOpen, setSortOpen] = useState(false);
   const [summary, setSummary] = useState<ProductSummary | null>(null);
-  const [items, setItems] = useState<Product[]>([]); const [page, setPage] = useState<number | null>(1);
+  const [items, setItems] = useState<Product[]>([]); const [page, setPage] = useState<number | null>(null);
   const [loading, setLoading] = useState(true); const [refreshing, setRefreshing] = useState(false);
-  const loadingPage = useRef(false);
+  const list = useRef<FlatList<Product>>(null);
+  const nextPage = useRef<number | null>(null);
   const requestVersion = useRef(0);
   const [error, setError] = useState(''); const [pendingRows, setPendingRows] = useState<{ id: string; name: string; status: string; error: string | null }[]>([]);
   const [pendingStockRows, setPendingStockRows] = useState<{ id: string; status: string; error: string | null; kind: string }[]>([]);
@@ -106,33 +107,42 @@ export function ProductListScreen() {
   }, [token, businessId]);
   const load = useCallback(async (next = 1) => {
     if (!token || !businessId) return;
-    if (next > 1 && loadingPage.current) return;
-    if (next > 1) loadingPage.current = true;
+    if (next > 1 && next !== nextPage.current) return;
+    // Claim this page synchronously so a tap and an end event cannot request it twice.
+    nextPage.current = null;
     const version = next === 1 ? ++requestVersion.current : requestVersion.current;
-    if (next === 1) { setLoading(true); setItems([]); setPage(null); }
+    setLoading(true);
+    if (next === 1) {
+      list.current?.scrollToOffset({ offset: 0, animated: false });
+      setItems([]);
+      setPage(null);
+    }
     setError('');
     try {
       if (next === 1) {
         await syncProducts(userId, token, businessId).catch(() => 0);
         await syncStock(userId, token, businessId).catch(() => 0);
-        const queued = await pendingProducts(userId, businessId);
+        const [queued, queuedStock] = await Promise.all([
+          pendingProducts(userId, businessId).catch(() => []), pendingStock(userId, businessId).catch(() => []),
+        ]);
+        if (version !== requestVersion.current) return;
         setPendingRows(queued.map((item) => ({ id: item.command_id, name: (JSON.parse(item.payload) as ProductInput).name, status: item.status, error: item.error })));
-        setPendingStockRows((await pendingStock(userId, businessId)).map((item) => ({ id: item.command_id, status: item.status, error: item.error, kind: item.kind })));
+        setPendingStockRows(queuedStock.map((item) => ({ id: item.command_id, status: item.status, error: item.error, kind: item.kind })));
       }
       const result = await api.products(token, businessId, { search: query, page: next, category: category ?? undefined, stock, active, tracking, sort });
       if (version !== requestVersion.current) return;
-      if (next === 1) void api.categories(token, businessId).then(({ categories: value }) => setCategories(value)).catch(() => {});
-      setItems((old) => next === 1 ? result.products : [...old, ...result.products.filter(item => !old.some(existing => existing.id === item.id))]);
+      if (next === 1) void api.categories(token, businessId).then(({ categories: value }) => { if (version === requestVersion.current) setCategories(value); }).catch(() => {});
+      setItems((old) => mergeProductPage(old, result.products, next));
+      nextPage.current = result.next_page;
       setPage(result.next_page);
     } catch (cause) {
-      setPendingRows((await pendingProducts(userId, businessId).catch(() => [])).map((item) => ({ id: item.command_id, name: (JSON.parse(item.payload) as ProductInput).name, status: item.status, error: item.error })));
-      setPendingStockRows((await pendingStock(userId, businessId).catch(() => [])).map((item) => ({ id: item.command_id, status: item.status, error: item.error, kind: item.kind })));
       if (version === requestVersion.current) {
-        setError('Could not load products.');
+        nextPage.current = next > 1 ? next : null;
+        setError(next > 1 ? 'Could not load more products.' : 'Could not load products.');
         toast.error(cause instanceof Error ? cause.message : 'Could not load products.');
       }
     }
-    finally { if (next > 1) loadingPage.current = false; if (version === requestVersion.current) { setLoading(false); setRefreshing(false); } }
+    finally { if (version === requestVersion.current) { setLoading(false); setRefreshing(false); } }
   }, [token, businessId, query, category, stock, active, tracking, sort, userId]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
   useFocusEffect(useCallback(() => { void loadSummary(); }, [loadSummary]));
@@ -143,52 +153,70 @@ export function ProductListScreen() {
     stock_asc: 'Stock: low to high', stock_desc: 'Stock: high to low',
   };
   return <Shell title="Products"><View style={[styles.listBody, width >= TABLET_WIDTH && styles.wideListBody]}>
-    <ImportShortcut kind="products" />
-    <View style={styles.listControls}><Pressable accessibilityRole="button" onPress={() => router.push('/products/bulk-editor' as Href)} style={styles.controlButton}>
-      <AppSymbol name="edit" size={19} color={palette.primary} /><Text style={styles.controlText}>Bulk editor</Text>
-    </Pressable></View>
-    <View style={styles.kpiRow}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Show active products" onPress={() => { setActive('true'); setStock('all'); }} style={[styles.kpiCard, active === 'true' && stock === 'all' && styles.kpiSelected]}><AppSymbol name="products" size={18} color={palette.primary} /><Text style={styles.kpiValue}>{summary?.active_products ?? '—'}</Text><Text style={styles.kpiLabel}>Active</Text></Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="Show low stock products" onPress={() => { setStock('low_stock'); setActive('true'); }} style={[styles.kpiCard, stock === 'low_stock' && styles.kpiSelected]}><AppSymbol name="warning" size={18} color={palette.primary} /><Text style={styles.kpiValue}>{summary?.low_stock ?? '—'}</Text><Text style={styles.kpiLabel}>Low stock</Text></Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="Show out of stock products" onPress={() => { setStock('out_of_stock'); setActive('true'); }} style={[styles.kpiCard, stock === 'out_of_stock' && styles.kpiSelected]}><AppSymbol name="stock" size={18} color={palette.primary} /><Text style={styles.kpiValue}>{summary?.out_of_stock ?? '—'}</Text><Text style={styles.kpiLabel}>Out of stock</Text></Pressable>
-    </View>
-    <TextInput style={[styles.input, { flexShrink: 0 }]} placeholder="Search name, SKU or barcode" placeholderTextColor={palette.muted} value={search} onChangeText={setSearch} />
-    <View style={styles.listControls}>
-      <Pressable accessibilityRole="button" onPress={() => setFilterOpen(true)} style={styles.controlButton}><AppSymbol name="adjustment" size={19} color={palette.primary} /><Text style={styles.controlText}>Filters{filterCount ? ` (${filterCount})` : ''}</Text></Pressable>
-      <Pressable accessibilityRole="button" onPress={() => setSortOpen(true)} style={styles.controlButton}><AppSymbol name="sort" size={19} color={palette.primary} /><Text style={styles.controlText}>{sortedLabels[sort]}</Text></Pressable>
-    </View>
-    {categories.length > 0 && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 0, height: 46 }} contentContainerStyle={{ gap: 8 }}>
-      <Pressable accessibilityRole="button" onPress={() => setCategory(null)} style={[styles.filter, !category && styles.filterSelected]}><Text>All categories</Text></Pressable>
-      {categories.filter((item) => item.is_active).map((item) => <Pressable key={item.id} accessibilityRole="button" onPress={() => setCategory(item.id)} style={[styles.filter, category === item.id && styles.filterSelected]}><Text>{categoryLabels.get(item.id)}</Text></Pressable>)}
-    </ScrollView>}
-    {(filterCount > 0 || category) && <Pressable accessibilityRole="button" onPress={() => { setStock('all'); setActive('all'); setTracking('all'); setCategory(null); }}><Text style={styles.link}>Clear filters</Text></Pressable>}
-    {isOwner && legacyPending > 0 && <View style={styles.card}>
-      <Text style={styles.label}>{legacyPending} older device changes need review</Text>
-      <Text style={styles.muted}>These changes predate employee tracking. They are saved on this device for manual recovery.</Text>
-    </View>}
-    {pendingRows.length > 0 && <View style={styles.card}><Text style={styles.label}>Device changes</Text>{pendingRows.map((item) =>
-      <View key={item.id}><Text style={styles.muted}>{item.name} · {item.status === 'rejected' ? 'Needs correction' : 'Pending sync'}</Text>
-        {item.error ? <Text style={styles.muted}>{item.error}</Text> : null}
-        {item.status === 'rejected' && <Pressable accessibilityRole="button" onPress={() => void cancelProduct(userId, item.id).then(() => load())}><Text style={styles.link}>Cancel pending change</Text></Pressable>}
-      </View>)}</View>}
-    {pendingStockRows.length > 0 && <View style={styles.card}><Text style={styles.label}>Stock changes</Text>{pendingStockRows.map((item) =>
-      <View key={item.id}><Text style={styles.muted}>{item.kind} · {item.status === 'rejected' ? 'Needs correction' : 'Pending sync'}</Text>
-        {item.error ? <Text style={styles.muted}>{item.error}</Text> : null}
-        {item.status === 'rejected' && <><TextInput style={styles.input} keyboardType="decimal-pad" placeholder="Correct quantity" value={correction[item.id] ?? ''} onChangeText={(value) => setCorrection((old) => ({ ...old, [item.id]: value }))} />
-          <Pressable accessibilityRole="button" onPress={() => void correctStock(userId, item.id, commandId(), correction[item.id] ?? '').then(() => load()).catch((cause) => toast.error(cause instanceof Error ? cause.message : 'Could not correct stock change.'))}><Text style={styles.link}>Save correction for sync</Text></Pressable>
-          <Pressable accessibilityRole="button" onPress={() => void cancelStock(userId, item.id).then(() => load())}><Text style={styles.link}>Cancel pending change</Text></Pressable></>}
-      </View>)}</View>}
-    {error ? <Pressable accessibilityRole="button" onPress={() => void load()}><Text style={styles.link}>Retry loading products</Text></Pressable> : null}
-    {loading && items.length === 0 ? <ActivityIndicator color={palette.primary} /> : <FlatList data={items} keyExtractor={(item) => item.id}
-      style={{ flex: 1, minHeight: 0, overflow: 'hidden' }} keyboardShouldPersistTaps="handled"
-      onEndReached={() => { if (page && !loading) void load(page); }} onEndReachedThreshold={0.5}
+    <FlatList
+      ref={list}
+      style={styles.catalog}
+      data={items}
+      keyExtractor={(item) => item.id}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
+      onEndReached={() => { if (page && !loading && !error) void load(page); }}
+      onEndReachedThreshold={0.5}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(); void loadSummary(); }} />}
-      ListEmptyComponent={<Text style={styles.empty}>{query || category || filterCount ? 'No products match these filters.' : 'No products yet. Add your first product.'}</Text>}
+      ListHeaderComponent={<View style={styles.catalogHeader}>
+          <ImportShortcut kind="products" />
+          <View style={styles.listControls}><Pressable accessibilityRole="button" onPress={() => router.push('/products/bulk-editor' as Href)} style={styles.controlButton}>
+            <AppSymbol name="edit" size={19} color={palette.primary} /><Text style={styles.controlText}>Bulk editor</Text>
+          </Pressable></View>
+          <View style={styles.kpiRow}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Show active products" onPress={() => { setActive('true'); setStock('all'); }} style={[styles.kpiCard, active === 'true' && stock === 'all' && styles.kpiSelected]}><AppSymbol name="products" size={18} color={palette.primary} /><Text style={styles.kpiValue}>{summary?.active_products ?? '—'}</Text><Text style={styles.kpiLabel}>Active</Text></Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Show low stock products" onPress={() => { setStock('low_stock'); setActive('true'); }} style={[styles.kpiCard, stock === 'low_stock' && styles.kpiSelected]}><AppSymbol name="warning" size={18} color={palette.primary} /><Text style={styles.kpiValue}>{summary?.low_stock ?? '—'}</Text><Text style={styles.kpiLabel}>Low stock</Text></Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Show out of stock products" onPress={() => { setStock('out_of_stock'); setActive('true'); }} style={[styles.kpiCard, stock === 'out_of_stock' && styles.kpiSelected]}><AppSymbol name="stock" size={18} color={palette.primary} /><Text style={styles.kpiValue}>{summary?.out_of_stock ?? '—'}</Text><Text style={styles.kpiLabel}>Out of stock</Text></Pressable>
+          </View>
+          <TextInput style={[styles.input, { flexShrink: 0 }]} accessibilityLabel="Search products" returnKeyType="search" placeholder="Search name, SKU or barcode" placeholderTextColor={palette.muted} value={search} onChangeText={setSearch} />
+          <View style={styles.listControls}>
+            <Pressable accessibilityRole="button" onPress={() => setFilterOpen(true)} style={styles.controlButton}><AppSymbol name="adjustment" size={19} color={palette.primary} /><Text style={styles.controlText}>Filters{filterCount ? ` (${filterCount})` : ''}</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={() => setSortOpen(true)} style={styles.controlButton}><AppSymbol name="sort" size={19} color={palette.primary} /><Text style={styles.controlText}>{sortedLabels[sort]}</Text></Pressable>
+          </View>
+          {categories.length > 0 && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 0, height: 46 }} contentContainerStyle={{ gap: 8 }}>
+            <Pressable accessibilityRole="button" onPress={() => setCategory(null)} style={[styles.filter, !category && styles.filterSelected]}><Text>All categories</Text></Pressable>
+            {categories.filter((item) => item.is_active).map((item) => <Pressable key={item.id} accessibilityRole="button" onPress={() => setCategory(item.id)} style={[styles.filter, category === item.id && styles.filterSelected]}><Text>{categoryLabels.get(item.id)}</Text></Pressable>)}
+          </ScrollView>}
+          {(filterCount > 0 || category) && <Pressable accessibilityRole="button" onPress={() => { setStock('all'); setActive('all'); setTracking('all'); setCategory(null); }}><Text style={styles.link}>Clear filters</Text></Pressable>}
+          {isOwner && legacyPending > 0 && <View style={styles.card}>
+            <Text style={styles.label}>{legacyPending} older device changes need review</Text>
+            <Text style={styles.muted}>These changes predate employee tracking. They are saved on this device for manual recovery.</Text>
+          </View>}
+          {pendingRows.length > 0 && <View style={styles.card}><Text style={styles.label}>Device changes</Text>{pendingRows.map((item) =>
+            <View key={item.id}><Text style={styles.muted}>{item.name} · {item.status === 'rejected' ? 'Needs correction' : 'Pending sync'}</Text>
+              {item.error ? <Text style={styles.muted}>{item.error}</Text> : null}
+              {item.status === 'rejected' && <Pressable accessibilityRole="button" onPress={() => void cancelProduct(userId, item.id).then(() => load())}><Text style={styles.link}>Cancel pending change</Text></Pressable>}
+            </View>)}</View>}
+          {pendingStockRows.length > 0 && <View style={styles.card}><Text style={styles.label}>Stock changes</Text>{pendingStockRows.map((item) =>
+            <View key={item.id}><Text style={styles.muted}>{item.kind} · {item.status === 'rejected' ? 'Needs correction' : 'Pending sync'}</Text>
+              {item.error ? <Text style={styles.muted}>{item.error}</Text> : null}
+              {item.status === 'rejected' && <><TextInput style={styles.input} keyboardType="decimal-pad" placeholder="Correct quantity" value={correction[item.id] ?? ''} onChangeText={(value) => setCorrection((old) => ({ ...old, [item.id]: value }))} />
+                <Pressable accessibilityRole="button" onPress={() => void correctStock(userId, item.id, commandId(), correction[item.id] ?? '').then(() => load()).catch((cause) => toast.error(cause instanceof Error ? cause.message : 'Could not correct stock change.'))}><Text style={styles.link}>Save correction for sync</Text></Pressable>
+                <Pressable accessibilityRole="button" onPress={() => void cancelStock(userId, item.id).then(() => load())}><Text style={styles.link}>Cancel pending change</Text></Pressable></>}
+            </View>)}</View>}
+      </View>}
+      ListEmptyComponent={loading || error ? undefined : <Text style={styles.empty}>
+        {query || category || filterCount ? 'No products match these filters.' : 'No products yet. Add your first product.'}
+      </Text>}
+      ListFooterComponent={<View style={styles.catalogFooter}>
+        {loading ? <ActivityIndicator accessibilityLabel="Loading products" color={palette.primary} />
+          : error || page ? <>
+            {!!error && <Text style={styles.notice}>{error}</Text>}
+            <Pressable accessibilityRole="button" style={[styles.controlButton, { flex: 0, alignSelf: 'stretch' }]} onPress={() => void load(page ?? 1)}>
+              <Text style={styles.link}>{error ? 'Retry' : 'Load more products'}</Text>
+            </Pressable>
+          </> : items.length > 0 && <Text style={styles.muted}>{items.length} {items.length === 1 ? 'product' : 'products'} shown</Text>}
+      </View>}
       renderItem={({ item }) => <Pressable onPress={() => router.push(`/products/${item.id}` as Href)} style={styles.row}>
         {item.image_url ? <Image source={{ uri: item.image_url }} style={styles.thumb} /> : <View style={styles.thumb}><AppSymbol name="products" size={23} color={palette.primary} /></View>}
-        <View style={{ flex: 1, minWidth: 0 }}><Text style={styles.rowTitle}>{item.name}</Text><Text style={styles.muted}>{item.sku} · {item.product_type === 'variant' ? `${item.variant_count} variants · ${item.stock_by_unit?.map((row) => `${row.quantity} ${row.unit}`).join(', ') ?? 'No stock'}` : `Stock ${item.sellable_stock ?? '0'}`}{item.out_of_stock ? ' · Out of stock' : item.low_stock ? ' · Low stock' : ''}{!item.is_active ? ' · Inactive' : ''}</Text></View>
+        <View style={{ flex: 1, minWidth: 0 }}><Text style={styles.rowTitle}>{item.name}</Text><Text style={styles.muted}>{item.sku} · {item.product_type === 'variant' ? `${item.variant_count} variants · ${item.stock_by_unit?.map((row) => `${row.quantity} ${row.unit}`).join(', ') || 'No stock'}` : `Stock ${item.sellable_stock ?? '0'}`}{item.out_of_stock ? ' · Out of stock' : item.low_stock ? ' · Low stock' : ''}{!item.is_active ? ' · Inactive' : ''}</Text></View>
         <Text style={styles.rowPrice}>{money(item.retail_price)}</Text>
-      </Pressable>} />}
+      </Pressable>} />
     <Action label="+ Add Product" onPress={() => router.push('/products/new')} />
     <ChoiceModal visible={filterOpen} title="Filter products" onClose={() => setFilterOpen(false)}>
       <Text style={styles.label}>Stock</Text>
@@ -468,6 +496,9 @@ const styles = StyleSheet.create({
   formSection: { gap: 12, padding: 14, borderWidth: 1, borderColor: palette.border, borderRadius: radius.sm, backgroundColor: palette.surface },
   formHeading: { flexDirection: 'row', alignItems: 'center', gap: 8 }, formHeadingText: { flex: 1, color: palette.ink, fontSize: 17, fontWeight: '700' },
   formInfo: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  catalog: { flex: 1, minHeight: 0 },
+  catalogHeader: { gap: 12, paddingBottom: 12 },
+  catalogFooter: { gap: 8, alignItems: 'center', paddingVertical: 16 },
   safe: { flex: 1, minHeight: 0, overflow: 'hidden', backgroundColor: palette.surface }, header: { flexShrink: 0, width: '100%', maxWidth: 640, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 12, padding: spacing.lg }, back: { width: 44, height: 44, justifyContent: 'center' }, title: { fontSize: 22, color: palette.ink, fontWeight: '700' },
   wideListHeader: { maxWidth: 1100 },
   listBody: { flex: 1, minHeight: 0, overflow: 'hidden', width: '100%', maxWidth: 640, alignSelf: 'center', paddingHorizontal: spacing.lg, gap: 12, paddingBottom: spacing.lg }, input: { minHeight: 52, borderWidth: 1, borderColor: palette.border, borderRadius: radius.sm, backgroundColor: palette.surface, color: palette.ink, paddingHorizontal: 14, fontFamily: appFontFamily, fontSize: 15 },
@@ -475,7 +506,7 @@ const styles = StyleSheet.create({
   kpiRow: { flexShrink: 0, flexDirection: 'row', gap: 8 }, kpiCard: { flex: 1, minWidth: 0, minHeight: 94, padding: 10, borderWidth: 1, borderColor: palette.border, borderRadius: radius.sm, backgroundColor: palette.surface, justifyContent: 'space-between' }, kpiSelected: { borderColor: palette.primary, backgroundColor: palette.primarySoft }, kpiValue: { color: palette.ink, fontSize: 21, fontWeight: '700' }, kpiLabel: { color: palette.secondary, fontSize: 11, fontWeight: '600' },
   listControls: { flexShrink: 0, flexDirection: 'row', gap: 8 }, controlButton: { flex: 1, minWidth: 0, minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 8, borderWidth: 1, borderColor: palette.border, borderRadius: radius.sm }, controlText: { color: palette.ink, fontSize: 13, fontWeight: '600', flexShrink: 1 },
   action: { flexShrink: 0, minHeight: 54, backgroundColor: palette.primary, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center' }, actionText: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  row: { minHeight: 76, padding: 10, borderWidth: 1, borderColor: palette.border, borderRadius: radius.sm, backgroundColor: palette.surface, flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 8 }, thumb: { width: 52, height: 52, borderRadius: 10, backgroundColor: palette.primarySoft, alignItems: 'center', justifyContent: 'center' }, rowTitle: { color: palette.ink, fontSize: 16, fontWeight: '700' }, rowPrice: { color: palette.ink, fontSize: 13 }, muted: { color: palette.secondary, fontSize: 13 }, empty: { color: palette.secondary, textAlign: 'center', marginTop: 50 }, notice: { color: palette.rose, fontSize: 13 },
+  row: { minHeight: 76, padding: 10, borderWidth: 1, borderColor: palette.border, borderRadius: radius.sm, backgroundColor: palette.surface, flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 8 }, thumb: { width: 52, height: 52, borderRadius: 10, backgroundColor: palette.primarySoft, alignItems: 'center', justifyContent: 'center' }, rowTitle: { color: palette.ink, fontSize: 16, fontWeight: '700' }, rowPrice: { maxWidth: '38%', textAlign: 'right', color: palette.ink, fontSize: 13 }, muted: { color: palette.secondary, fontSize: 13 }, empty: { color: palette.secondary, textAlign: 'center', marginTop: 50 }, notice: { color: palette.rose, fontSize: 13 },
   form: { width: '100%', maxWidth: 640, alignSelf: 'center', gap: 14, padding: spacing.lg, paddingBottom: 40 }, duplicateNotice: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: radius.sm, backgroundColor: palette.purpleSoft }, footer: { width: '100%', maxWidth: 640, alignSelf: 'center', padding: spacing.lg, backgroundColor: palette.surface, borderTopWidth: 1, borderTopColor: palette.border }, field: { gap: 5 }, label: { color: palette.ink, fontSize: 14, fontWeight: '600' }, productTypeRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }, link: { color: palette.primary, fontWeight: '700', fontSize: 14 }, removeLink: { color: palette.rose, fontWeight: '600', fontSize: 14 }, photoSection: { gap: 10 }, photoRow: { flexDirection: 'row', alignItems: 'center', gap: 14 }, photoFrame: { width: 112, height: 112, borderRadius: 14, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.primarySoft, overflow: 'hidden' }, photo: { width: '100%', height: '100%' }, photoPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 2 }, photoPlus: { fontSize: 34, fontWeight: '300', color: palette.primary }, photoHint: { fontSize: 12, fontWeight: '600', color: palette.primary }, photoActions: { flex: 1, alignItems: 'flex-start', gap: 3 }, photoButton: { minHeight: 32, justifyContent: 'center' }, more: { minHeight: 64, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, borderTopWidth: 1, borderTopColor: palette.border, paddingVertical: 12 }, moreContent: { flex: 1, gap: 3 }, moreTitle: { color: palette.primary, fontSize: 15, fontWeight: '700' }, options: { borderWidth: 1, borderColor: palette.border, borderRadius: radius.sm, backgroundColor: palette.surface, maxHeight: 180 }, option: { color: palette.ink, padding: 10 }, selected: { backgroundColor: palette.primarySoft, fontWeight: '700' }, modeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, mode: { minWidth: 96, flexGrow: 1, padding: 12, borderWidth: 1, borderColor: palette.border, borderRadius: radius.sm }, modeActive: { borderColor: palette.primary, backgroundColor: palette.primarySoft }, heroImage: { width: 130, height: 130, alignSelf: 'center', backgroundColor: palette.primarySoft, borderRadius: radius.md, justifyContent: 'center', alignItems: 'center' }, detailName: { color: palette.ink, fontSize: 24, fontWeight: '700' }, card: { padding: spacing.lg, backgroundColor: palette.surface, borderRadius: radius.sm, gap: 12 },
   filter: { minHeight: 42, justifyContent: 'center', paddingHorizontal: 14, borderWidth: 1, borderColor: palette.border, borderRadius: 18, backgroundColor: palette.surface }, filterSelected: { borderColor: palette.primary, backgroundColor: palette.primarySoft },
   selectorGroup: { flexDirection: 'row', gap: 8 }, selector: { flex: 1, minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderWidth: 1, borderColor: palette.border, borderRadius: radius.sm, paddingHorizontal: 14, backgroundColor: palette.surface }, selectorText: { flex: 1, color: palette.ink, fontSize: 15 }, plusButton: { width: 52, height: 52, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.primarySoft }, plusText: { color: palette.primary, fontSize: 28, fontWeight: '500' }, trackingMode: { flexDirection: 'row', alignItems: 'center', gap: 6 }, modeText: { color: palette.secondary, fontSize: 13, fontWeight: '600' }, modeTextActive: { color: palette.primary },

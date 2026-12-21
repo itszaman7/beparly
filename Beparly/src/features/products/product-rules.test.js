@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { validDecimal, formatBdt, setCurrencySymbolVisible } = require('./product-rules');
+const { validDecimal, mergeProductPage, formatBdt, setCurrencySymbolVisible } = require('./product-rules');
 
 test('prices distinguish unset and zero and reject invalid precision', () => {
   assert.equal(validDecimal('', 2, true), true);
@@ -33,3 +33,14 @@ test('currency symbol preference changes display without changing the amount', (
   assert.equal(formatBdt('1234.50'), '৳1,234.50');
 });
 
+
+test('catalog reaches the last page and refresh replaces filtered results', () => {
+  const rows = Array.from({ length: 76 }, (_, id) => ({ id: String(id) }));
+  const first = mergeProductPage([], rows.slice(0, 30), 1);
+  const second = mergeProductPage(first, rows.slice(29, 60), 2);
+  const all = mergeProductPage(second, rows.slice(60), 3);
+  assert.deepEqual(all, rows);
+  assert.deepEqual(mergeProductPage(all, rows.slice(60), 3), rows);
+  assert.deepEqual(mergeProductPage(all, [rows[3]], 1), [rows[3]]);
+  assert.deepEqual(mergeProductPage(all, [], 1), []);
+});
