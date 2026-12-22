@@ -13,6 +13,16 @@ test('accountants can reach Money and reports without purchase or sales access',
   assert.ok(!access.sales && !access.checkout && !access.purchases && !access.team);
 });
 
+test('each Money permission opens the workspace independently', () => {
+  for (const action of ['balances', 'ledger', 'history', 'in', 'out', 'expense', 'transfer',
+    'manage_accounts', 'manage_categories', 'reverse']) {
+    const access = employee('money.' + action);
+    assert.ok(access.money, action);
+    assert.equal(access.has('money.balances'), action === 'balances');
+    assert.equal(access.has('money.out'), action === 'out');
+  }
+});
+
 test('supplier, purchase, and payment grants work independently of the broad purchase flag', () => {
   const supplier = employee('purchases.suppliers_view');
   assert.ok(supplier.suppliers);

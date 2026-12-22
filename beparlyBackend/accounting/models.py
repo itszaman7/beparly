@@ -181,6 +181,7 @@ class MoneyTransaction(models.Model):
     destination = models.ForeignKey(MoneyAccount, null=True, blank=True, on_delete=models.PROTECT, related_name='incoming_transfers')
     contact = models.ForeignKey(Contact, null=True, blank=True, on_delete=models.PROTECT)
     income_category = models.ForeignKey('IncomeCategory', null=True, blank=True, on_delete=models.PROTECT)
+    custom_reason = models.CharField(max_length=80, blank=True)
     note = models.CharField(max_length=240, blank=True)
     event_date = models.DateField()
     journal = models.OneToOneField(JournalEntry, on_delete=models.PROTECT)

@@ -14,6 +14,7 @@ export default function More() {
   const [signOutError, setSignOutError] = useState('');
   const access = workspaceAccess(session?.account);
   const items = [
+    ...(access.money ? [['Money', '/money', 'money'] as const] : []),
     ...(access.quotations ? [['Quotations', '/sales/quotations', 'duplicate'] as const] : []),
     ...(!access.owner && access.purchases ? [['Purchases', '/purchases', 'purchase'] as const] : []),
     ...(!access.owner && access.reports ? [['Reports and dues', '/reports', 'reports'] as const] : []),

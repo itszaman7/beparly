@@ -37,6 +37,33 @@ class AccountingTests(TestCase):
         self.cash = MoneyAccount.objects.get(business=self.business, is_default=True)
         self.assertEqual(ExpenseCategory.objects.filter(business=self.business).count(), 0)
 
+    def test_reusable_money_reasons(self):
+        from accounts.models import AuthSession
+        path = f'/api/v1/businesses/{self.business.pk}/money/transactions/'
+        headers = {'HTTP_AUTHORIZATION': f'Bearer {AuthSession.issue(self.owner)}'}
+        payload = {'account_id': str(self.cash.pk), 'kind': 'owner_contribution',
+                   'amount': '125', 'custom_reason': '  নগদ টাকা ', 'note': 'private'}
+        key = str(uuid.uuid4())
+
+        def submit():
+            return self.client.post(path, payload, content_type='application/json',
+                                    HTTP_X_COMMAND_ID=key, **headers)
+
+        first = submit()
+        self.assertEqual(first.status_code, 201, first.content)
+        self.assertEqual(first.json()['transaction']['custom_reason'], 'নগদ টাকা')
+        self.assertEqual(submit().json()['transaction']['id'], first.json()['transaction']['id'])
+        payload['custom_reason'] = 'Different'
+        self.assertEqual(submit().status_code, 400)
+        for kind, expected in [('owner_contribution', ['নগদ টাকা']), ('owner_drawing', [])]:
+            self.assertEqual(self.client.get(path, {'reasons_for': kind}, **headers).json(),
+                             {'reasons': expected})
+        key = str(uuid.uuid4())
+        payload.update(kind='owner_drawing', custom_reason='Withdrawal')
+        self.assertEqual(submit().status_code, 201)
+        self.assertEqual(self.client.get(path, {'reasons_for': 'owner_drawing'}, **headers).json(),
+                         {'reasons': ['Withdrawal']})
+
     def test_contact_exposes_its_own_customer_and_supplier_ledgers(self):
         from accounts.models import AuthSession
         from purchases.services import supplier_data

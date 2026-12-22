@@ -19,6 +19,7 @@ from .formatting import decimal_text
 from stockkeeper.services import business_today
 
 
+from .services import MONEY_REASON_KINDS
 from accounts.team_policy import MONEY_BALANCES, MONEY_HISTORY, MONEY_WRITE_BY_KIND, allows
 
 
@@ -57,7 +58,7 @@ def serialize_account(item):
 def serialize_txn(item):
     return {'id': str(item.pk), 'kind': item.kind, 'amount': str(item.amount),
             'account_id': str(item.account_id), 'destination_id': str(item.destination_id) if item.destination_id else None,
-            'contact_id': str(item.contact_id) if item.contact_id else None, 'note': item.note,
+            'contact_id': str(item.contact_id) if item.contact_id else None, 'note': item.note, 'custom_reason': item.custom_reason,
             'reference': item.expense.reference if item.kind == 'expense' else '',
             'event_date': item.event_date.isoformat(), 'created_at': item.created_at.isoformat(),
             'reversed': hasattr(item.journal, 'reversal')}
@@ -138,6 +139,17 @@ def money_transactions(request, business_id):
         return error('method_not_allowed', 'Use GET or POST.', 405)
     data = None
     permission = MONEY_HISTORY
+    if request.method == 'GET' and 'reasons_for' in request.GET:
+        kind = request.GET['reasons_for']
+        if kind not in MONEY_REASON_KINDS:
+            return error('invalid_input', 'Choose a Money In or Money Out type.')
+        member, problem = owner(request, business_id, MONEY_WRITE_BY_KIND[kind])
+        if problem:
+            return problem
+        labels = (MoneyTransaction.objects.filter(business=member.business, kind=kind)
+                  .exclude(custom_reason='').order_by('custom_reason')
+                  .values_list('custom_reason', flat=True).distinct())
+        return JsonResponse({'reasons': list(labels)})
     if request.method == 'POST':
         try:
             data = body(request)
@@ -164,7 +176,8 @@ def money_transactions(request, business_id):
         income_category = IncomeCategory.objects.filter(business_id=business_id, pk=data.get('category_id')).first() if data.get('category_id') else None
         item = money_operation(member.business, current_session(request).user, command(request),
             data.get('kind'), data.get('amount'), account, destination=destination, contact=contact,
-            category=category, income_category=income_category, note=str(data.get('note', '')).strip()[:240],
+            category=category, income_category=income_category, custom_reason=data.get('custom_reason', ''),
+            note=str(data.get('note', '')).strip()[:240],
             reference=str(data.get('reference', '')).strip(), event_date=parse_date(data.get('event_date')))
         return JsonResponse({'transaction': serialize_txn(item)}, status=201)
     except (ValueError, ValidationError, AccountingError) as exc:

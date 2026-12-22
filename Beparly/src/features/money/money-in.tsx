@@ -1,3 +1,4 @@
+import { CustomReason } from './custom-reason';
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, View } from 'react-native';
@@ -52,6 +53,7 @@ export function MoneyInScreen() {
   const [accountId, setAccountId] = useState('');
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [customerId, setCustomerId] = useState('');
+  const [customReason, setCustomReason] = useState('');
   const [note, setNote] = useState('');
   const [accounts, setAccounts] = useState<MoneyAccount[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -121,7 +123,7 @@ export function MoneyInScreen() {
         kind: reason, amount: amount.trim(), account_id: accountId,
         ...(reason === 'other_income' && categoryId ? { category_id: categoryId } : {}),
         ...(reason === 'customer_advance' ? { contact_id: customerId } : {}),
-        note: note.trim(),
+        custom_reason: customReason.trim(), note: note.trim(),
       }, command);
       router.replace('/money' as Href);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not record money received.'); }
@@ -189,6 +191,7 @@ export function MoneyInScreen() {
         {loading ? <ActivityIndicator color={palette.primaryDeep} /> : <>
           <PickerRow label="Why did you receive this money?" value={selectedReason.label} icon={selectedReason.icon} onPress={() => setPicker('reason')} />
           <PickerRow label="Received into" value={selectedAccount?.name ?? 'Choose an account'} icon="money" onPress={() => setPicker('account')} />
+          <CustomReason key={String(businessId) + ':' + reason} kind={reason} value={customReason} onChange={value => change(() => setCustomReason(value))} />
           {reason === 'other_income' && <YStack gap={7}>
             <PickerRow label="What was this income from?" value={selectedCategory?.name ?? 'Choose an income type'} icon="category" onPress={() => setPicker('category')} />
             <Text color={palette.secondary} fontSize={12} lineHeight={18}>Choose a type for money earned outside product sales, such as commission or a service fee. This keeps it separate from sales in reports.</Text>
@@ -277,7 +280,7 @@ export function MoneyInScreen() {
               </Button>
             </YStack> : <>
             {choices.length ? choices.map((item) => <Pressable key={item.id} accessibilityRole="button" onPress={() => {
-              change(() => { if (picker === 'reason') setReason(item.id as Reason); else if (picker === 'account') setAccountId(item.id);
+              change(() => { if (picker === 'reason') { if (item.id !== reason) setCustomReason(''); setReason(item.id as Reason); } else if (picker === 'account') setAccountId(item.id);
                 else if (picker === 'category') setCategoryId(Number(item.id)); else setCustomerId(item.id); });
               setPicker(null);
             }} style={{ minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 12, borderBottomWidth: 1, borderBottomColor: palette.border }}>

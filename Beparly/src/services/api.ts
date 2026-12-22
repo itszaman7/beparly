@@ -101,7 +101,7 @@ export type ProductMovement = { id: string; type: string; quantity_change: strin
 export type AuditEvent = { id: string; entity_type: string; entity_id: string; subject: string; location_id: number | null; action: string; changes: Record<string, unknown>; actor: string; created_at: string };
 export type MoneyAccount = { id: string; name: string; kind: 'cash' | 'bank' | 'wallet' | 'other'; masked_reference: string; is_default: boolean; is_active: boolean; shop_id?: number | null; balance: string; created_at: string };
 export type PurchasePaymentAccount = Pick<MoneyAccount, 'id' | 'name' | 'kind' | 'masked_reference' | 'is_default' | 'is_active' | 'balance'>;
-export type MoneyTransaction = { id: string; kind: string; amount: string; account_id: string; destination_id: string | null; contact_id: string | null; note: string; reference: string; event_date: string; created_at: string; reversed: boolean };
+export type MoneyTransaction = { custom_reason?: string; id: string; kind: string; amount: string; account_id: string; destination_id: string | null; contact_id: string | null; note: string; reference: string; event_date: string; created_at: string; reversed: boolean };
 export type MoneyLedgerEntry = MoneyTransaction & { debit: string; credit: string; change: string; direction: 'in' | 'out' };
 export type FinancialAmounts = { income: string; product_cost: string; other_expenses: string; profit_loss: string };
 export type FinancialSummary = { document?: ReportDocument; start_date: string; end_date: string; group_by: 'day' | 'month' | 'year'; rows: ({ period: string; has_activity: boolean } & FinancialAmounts)[]; totals: FinancialAmounts; profit_metrics?: { net_sales: string; other_income: string; gross_profit: string }; breakdown: { income: { id: string; name: string; type: string; amount: string }[]; expenses: { id: string; name: string; type: string; amount: string }[] } };
@@ -505,6 +505,8 @@ export const api = {
     request<{ accounts: MoneyAccount[]; available_money: string; ledger_accounts: { id: string; code?: string; name: string; type: string; system_managed?: boolean; balance: string }[]; party_accounts: { id: string; code: string; name: string; type: string; balance: string; contact_id: string; contact_name: string; party_type: 'customer' | 'supplier' }[]; income_accounts: { id: string; name: string; balance: string }[]; posted_revenue: string }>(`businesses/${businessId}/money/accounts/${purpose ? `?purpose=${purpose}` : ''}`, 'GET', undefined, token),
   createMoneyAccount: (token: string, businessId: number, data: { name: string; kind: MoneyAccount['kind']; masked_reference?: string; opening_balance?: string }, commandId: string) =>
     request<{ account: MoneyAccount }>(`businesses/${businessId}/money/accounts/`, 'POST', data, token, commandId),
+  moneyReasons: (token: string, businessId: number, kind: string) =>
+    request<{ reasons: string[] }>(`businesses/${businessId}/money/transactions/?reasons_for=${encodeURIComponent(kind)}`, 'GET', undefined, token),
   moneyTransactions: (token: string, businessId: number) =>
     request<{ transactions: MoneyTransaction[] }>(`businesses/${businessId}/money/transactions/`, 'GET', undefined, token),
   moneyAccountLedger: (token: string, businessId: number, accountId: string, startDate?: string, endDate?: string) => {
@@ -528,7 +530,7 @@ export const api = {
   },
   rescheduleDue: (token: string, businessId: number, kind: 'sale' | 'purchase', id: string, dueDate: string, reason: string, commandId: string) =>
     request<{ change_id: number; due_date: string; effective_on: string }>(`businesses/${businessId}/dues/${kind}/${id}/reschedule/`, 'POST', { due_date: dueDate, reason }, token, commandId),
-  postMoneyTransaction: (token: string, businessId: number, data: { kind: string; amount: string; account_id: string; destination_id?: string; contact_id?: string; category_id?: number; note?: string; reference?: string; event_date?: string }, commandId: string) =>
+  postMoneyTransaction: (token: string, businessId: number, data: { custom_reason?: string; kind: string; amount: string; account_id: string; destination_id?: string; contact_id?: string; category_id?: number; note?: string; reference?: string; event_date?: string }, commandId: string) =>
     request<{ transaction: MoneyTransaction }>(`businesses/${businessId}/money/transactions/`, 'POST', data, token, commandId),
   reverseMoneyTransaction: (token: string, businessId: number, id: string, reason: string, commandId: string) =>
     request<{ reversal_id: string }>(`businesses/${businessId}/money/transactions/${id}/reverse/`, 'POST', { reason }, token, commandId),

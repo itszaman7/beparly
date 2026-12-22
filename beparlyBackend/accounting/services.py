@@ -354,10 +354,21 @@ def create_money_account(business, name, kind, reference='', command_id=None, *,
     return account
 
 
+MONEY_REASON_KINDS = {
+    'owner_contribution', 'customer_advance', 'other_income', 'supplier_advance_refund',
+    'owner_drawing', 'supplier_advance', 'customer_advance_refund',
+}
+
+
 @transaction.atomic
 def money_operation(business, actor, command_id, kind, value, account, *, destination=None,
                     contact=None, note='', event_date=None, category=None, income_category=None,
-                    reference='', allow_opening=False):
+                    reference='', allow_opening=False, custom_reason=''):
+    if not isinstance(custom_reason, str) or len(custom_reason.strip()) > 80:
+        raise AccountingError('Enter a reason up to 80 characters.')
+    custom_reason = ' '.join(custom_reason.split())
+    if custom_reason and kind not in MONEY_REASON_KINDS:
+        raise AccountingError('Custom reasons apply to Money In and Money Out only.')
     if kind == 'opening_balance' and not allow_opening:
         raise AccountingError('Opening balance can only be set while creating a business or money account.')
     Business.objects.select_for_update().get(pk=business.pk)
@@ -367,8 +378,8 @@ def money_operation(business, actor, command_id, kind, value, account, *, destin
             raise AccountingError('Command ID has already been used.')
         previous = MoneyTransaction.objects.get(journal=prior)
         if (previous.kind, previous.amount, previous.account_id, previous.destination_id,
-                previous.contact_id, previous.note) != (kind, amount(value), account.pk,
-                destination.pk if destination else None, contact.pk if contact else None, note):
+                previous.contact_id, previous.note, previous.custom_reason) != (kind, amount(value), account.pk,
+                destination.pk if destination else None, contact.pk if contact else None, note, custom_reason):
             raise AccountingError('Retry this command with its original details.')
         if kind == 'expense' and (not category or previous.expense.category_id != category.pk
                                   or previous.expense.reference != reference):
@@ -424,7 +435,7 @@ def money_operation(business, actor, command_id, kind, value, account, *, destin
     entry = post(business, 'money', txn_id, note or kind.replace('_', ' ').title(), lines,
                  actor=actor, command_id=command_id, event_date=event_date)
     txn = MoneyTransaction.objects.create(id=txn_id, business=business, kind=kind, amount=value,
-        account=account, destination=destination, contact=contact, note=note,
+        account=account, destination=destination, contact=contact, note=note, custom_reason=custom_reason,
         event_date=event_date, journal=entry, income_category=income_category)
     if kind == 'expense':
         Expense.objects.create(business=business, category=category, money_transaction=txn, reference=reference)
