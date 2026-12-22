@@ -1,3 +1,4 @@
+import { workspaceAccess } from '@/features/auth/workspace-access';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -51,7 +52,8 @@ export default function HomeScreen() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const account = session?.account;
-  const owner = account?.role === 'owner';
+  const access = workspaceAccess(account);
+  const { owner } = access;
   const timezone = account?.business.timezone ?? 'Asia/Dhaka';
   const today = businessToday(timezone);
   const startOfWeek = weekStart(today);
@@ -130,8 +132,11 @@ export default function HomeScreen() {
             <View>
               <Entrance delay={130}><SectionTitle title="Quick actions" /></Entrance>
               <View style={styles.actionGrid}>
-                {actions.filter((action) => (owner || action.label !== 'Receive' && action.label !== 'Expense') &&
-                  (action.label !== 'Purchase' || owner || account.can_manage_purchases)).map((action, index) => (
+                {actions.filter((action) => ({
+                  Sale: access.checkout || access.sales, Purchase: access.draftPurchase,
+                  Receive: access.has('money.in'), Expense: access.has('money.expense'),
+                  Products: access.products, Stock: access.stock, Contacts: access.contacts,
+                })[action.label]).map((action, index) => (
                   <Entrance key={action.label} delay={160 + index * 45} style={[styles.actionSlot, desktop && styles.desktopActionSlot]}>
                     <PressScale
                       onPress={() => {

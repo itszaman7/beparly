@@ -1,10 +1,10 @@
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.password_validation import validate_password
 from django import forms
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 
-from .models import AuthSession, Business, BusinessMember, User, normalize_phone
+from .models import AuthSession, Business, BusinessMember, PasswordChangeRequest, User, normalize_phone
 
 
 class AdminUserAddForm(forms.ModelForm):
@@ -208,3 +208,50 @@ class AuthSessionAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+
+
+@admin.register(PasswordChangeRequest)
+class PasswordChangeRequestAdmin(admin.ModelAdmin):
+    list_display = ('phone', 'account_name', 'status', 'created_at', 'reviewed_by', 'expires_at', 'completed_at')
+    list_filter = ('status',)
+    search_fields = ('phone', 'user__first_name', 'user__last_name')
+    list_select_related = ('user', 'reviewed_by')
+    fields = readonly_fields = ('user', 'phone', 'status', 'created_at', 'reviewed_by', 'reviewed_at',
+                                'expires_at', 'completed_at', 'failed_attempts')
+    actions = ('approve_requests', 'reject_requests')
+    actions_on_bottom = True
+
+    @admin.display(description='Name')
+    def account_name(self, obj):
+        return obj.user.get_full_name()
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return super().has_change_permission(request, obj) and request.user.has_perm('accounts.change_user')
+
+    @admin.action(description='Approve for 2 days and show one-time code', permissions=['change'])
+    def approve_requests(self, request, queryset):
+        self._review(request, queryset, True)
+
+    @admin.action(description='Reject / revoke selected requests', permissions=['change'])
+    def reject_requests(self, request, queryset):
+        self._review(request, queryset, False)
+
+    def _review(self, request, queryset, approve):
+        from .password_change import review_ticket
+
+        for ticket in queryset:
+            try:
+                code = review_ticket(ticket.pk, request.user, approve)
+            except (ValueError, PermissionDenied) as exc:
+                self.message_user(request, f'{ticket.phone}: {str(exc) or "You cannot review this account."}', messages.ERROR)
+                continue
+            self.log_change(request, ticket, 'Approved password change for 2 days.' if approve else 'Rejected password change.')
+            self.message_user(request, f'{ticket.phone}: one-time code {code}. '
+                              'Shown only now. Give it to the account owner after verifying their identity. '
+                              'It expires in 2 days and works once.' if approve else f'{ticket.phone}: request rejected.', messages.SUCCESS)

@@ -110,6 +110,9 @@ export function AuthForm() {
                 disabled={busy}>
                 {busy ? <ActivityIndicator color="white" /> : <Text style={styles.submitText}>Login</Text>}
               </Pressable>
+              <Pressable accessibilityRole="link" style={{ minHeight: 44, justifyContent: 'center' }} onPress={() => router.push('/password-change')}>
+                <Text style={styles.showText}>Forgot password / Request a change</Text>
+              </Pressable>
               <Pressable accessibilityRole="link" onPress={() => router.push('/register')}>
                 <Text style={styles.showText}>I have a team invitation code</Text>
               </Pressable>

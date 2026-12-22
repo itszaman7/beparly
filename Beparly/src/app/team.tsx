@@ -33,6 +33,7 @@ function Team({ token, account }: { token: string; account: TeamAccount }) {
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
+  const [roleEditor, setRoleEditor] = useState<{ employeeId: number; roleId: number | null } | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
   const [savingPermissionFor, setSavingPermissionFor] = useState<number | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -129,6 +130,7 @@ function Team({ token, account }: { token: string; account: TeamAccount }) {
     setError('');
     try {
       const result = await api.assignTeamRole(token, businessId, employee.id, role.id);
+      setRoleEditor(null);
       setEmployees(current => current.map(item => item.id === result.id
         ? { ...item, team_role_id: result.team_role_id, uses_legacy_access: false } : item));
     } catch (cause) {
@@ -222,6 +224,23 @@ function Team({ token, account }: { token: string; account: TeamAccount }) {
             <AccountRow title={name} icon="account" expanded={expanded === employee.id}
               detail={[employee.name ? employee.phone : '', role?.name ?? (employee.uses_legacy_access ? 'Existing access' : ''), employee.is_active === false ? 'Suspended' : ''].filter(Boolean).join(' · ')}
               onPress={() => setExpanded(expanded === employee.id ? null : employee.id)} />
+            {canAssign && canManage && <View style={styles.employeeDetails}>
+              {roleEditor?.employeeId === employee.id ? <>
+                {customRoles.length ? <>
+                  <RoleChoices roles={customRoles} selected={roleEditor.roleId} disabled={busy}
+                    onSelect={choice => setRoleEditor({ employeeId: employee.id, roleId: choice.id })} />
+                  <AccountAction kind="primary" label={savingPermissionFor === employee.id ? 'Saving…' : 'Save role'}
+                    disabled={busy || !roleEditor.roleId || roleEditor.roleId === employee.team_role_id}
+                    onPress={() => {
+                      const choice = customRoles.find(candidate => candidate.id === roleEditor.roleId);
+                      if (choice) void assignRole(businessId, employee, choice);
+                    }} />
+                </> : isOwner ? <AccountAction label="Create a role" onPress={() => router.push('/role-permissions')} />
+                  : <Text style={ui.muted}>No roles available to assign.</Text>}
+                <AccountAction label="Cancel" disabled={busy} onPress={() => setRoleEditor(null)} />
+              </> : <AccountAction label="Change role" disabled={busy}
+                onPress={() => setRoleEditor({ employeeId: employee.id, roleId: employee.team_role_id ?? null })} />}
+            </View>}
             {expanded === employee.id && <View style={styles.employeeDetails}>
               <Text style={ui.label}>Assigned shop</Text>
               {canAssign && canManage ? <View style={ui.section}>
@@ -233,10 +252,6 @@ function Team({ token, account }: { token: string; account: TeamAccount }) {
                 ?? (employee.assigned_shop_id ? 'Assigned shop unavailable' : 'No shop restriction')}</Text>}
               {employee.is_active !== undefined && <AccessSwitch label="Business access" detail={employee.is_active ? 'Active' : 'Suspended'}
                 value={employee.is_active} disabled={busy || !canSuspend || !canManage} onChange={value => void setEmployeeStatus(employee, value)} />}
-              {canAssign && canManage && (customRoles.length > 0
-                ? <RoleChoices roles={customRoles} selected={employee.team_role_id} disabled={busy}
-                    onSelect={value => { if (value.id !== employee.team_role_id) void assignRole(businessId, employee, value); }} />
-                : <Text style={ui.muted}>No custom roles are available to assign.</Text>)}
               {canChangePhone && employee.is_active && canManage && phoneRequestFor !== employee.id && <AccountAction label="Change login phone" disabled={sendingVerification}
                 onPress={() => startVerification(employee.id)} />}
               {phoneRequestFor === employee.id && <>

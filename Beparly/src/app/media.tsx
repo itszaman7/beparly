@@ -13,7 +13,11 @@ import { api, type MediaImage } from '@/services/api';
 export default function MediaLibrary() {
   const { session } = useAuth();
   const businessId = session?.account?.business.id;
-  const owner = session?.account?.role === 'owner';
+  const account = session?.account;
+  const owner = account?.role === 'owner';
+  const canView = owner || account?.uses_legacy_access !== false || !!account.permissions?.includes('media.view');
+  const canUpload = owner || account?.permissions?.includes('media.upload');
+  const canDelete = owner || account?.permissions?.includes('media.delete');
   const [images, setImages] = useState<MediaImage[]>([]);
   const [next, setNext] = useState<number | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
@@ -23,7 +27,7 @@ export default function MediaLibrary() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const load = useCallback(async (page = 1) => {
-    if (!session || !businessId) return;
+    if (!session || !businessId || !canView) return;
     setBusy(true); setMessage('');
     try {
       const result = await api.media(session.token, businessId, page);
@@ -31,7 +35,7 @@ export default function MediaLibrary() {
       setNext(result.next_page);
     } catch (cause) { setMessage(cause instanceof Error ? cause.message : 'Could not load photos.'); }
     finally { setBusy(false); }
-  }, [session, businessId]);
+  }, [session, businessId, canView]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
   const toggle = (id: string) => setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
   async function openDetails(id: string) {
@@ -60,7 +64,7 @@ export default function MediaLibrary() {
     finally { setBusy(false); }
   }
   async function upload() {
-    if (!session || !businessId || !owner) return;
+    if (!session || !businessId || !canUpload) return;
     try {
       const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.85 });
       if (picked.canceled || !picked.assets[0]) return;
@@ -78,15 +82,15 @@ export default function MediaLibrary() {
       <Pressable onPress={() => { setSelecting(!selecting); setSelected([]); }}><Text style={styles.link}>{selecting ? 'Done' : 'Select'}</Text></Pressable>
     </View>
     <Text style={styles.hint}>Hold a photo to select several. Photos can be reused across products and suppliers.</Text>
-    {owner && <Pressable disabled={busy} onPress={() => void upload()} style={styles.primary}><Text style={styles.primaryText}>Add photo</Text></Pressable>}
-    {!!selected.length && <View style={styles.toolbar}>
+    {canUpload && <Pressable disabled={busy} onPress={() => void upload()} style={styles.primary}><Text style={styles.primaryText}>Add photo</Text></Pressable>}
+    {canView && !!selected.length && <View style={styles.toolbar}>
       <Text style={styles.count}>{selected.length} selected</Text>
       <Pressable disabled={busy} onPress={() => void copyLinks()}><Text style={styles.link}>Copy links</Text></Pressable>
       {selected.length === 1 && <Pressable onPress={() => void openDetails(selected[0])}><Text style={styles.link}>Details</Text></Pressable>}
-      {owner && <Pressable onPress={() => setConfirmDelete(true)}><Text style={styles.danger}>Delete</Text></Pressable>}
+      {canDelete && <Pressable onPress={() => setConfirmDelete(true)}><Text style={styles.danger}>Delete</Text></Pressable>}
     </View>}
     {!!message && <Text style={styles.message}>{message}</Text>}
-    <FlatList data={images} keyExtractor={(item) => item.id} numColumns={2} onRefresh={() => void load()} refreshing={busy && !next}
+    <FlatList data={canView ? images : []} keyExtractor={(item) => item.id} numColumns={2} onRefresh={() => void load()} refreshing={busy && !next}
       contentContainerStyle={styles.grid} renderItem={({ item }) => <Pressable accessibilityRole="button"
         accessibilityLabel={`${item.name}${selected.includes(item.id) ? ', selected' : ''}`}
         onLongPress={() => { setSelecting(true); if (!selected.includes(item.id)) toggle(item.id); }}
@@ -96,7 +100,7 @@ export default function MediaLibrary() {
         <Text style={styles.name} numberOfLines={1}>{item.name}</Text>
         {selected.includes(item.id) && <Text style={styles.check}>✓ Selected</Text>}
       </Pressable>}
-      ListEmptyComponent={!busy ? <Text style={styles.empty}>No photos yet. {owner ? 'Add one to reuse it later.' : ''}</Text> : undefined}
+      ListEmptyComponent={canView && !busy ? <Text style={styles.empty}>No photos yet. {canUpload ? 'Add one to reuse it later.' : ''}</Text> : undefined}
       ListFooterComponent={busy ? <ActivityIndicator /> : next ? <Pressable onPress={() => void load(next)}><Text style={styles.link}>Load more</Text></Pressable> : undefined} />
     <Modal visible={!!details} transparent animationType="fade" onRequestClose={() => setDetails(null)}>
       <View style={styles.overlay}><View style={styles.dialog}>

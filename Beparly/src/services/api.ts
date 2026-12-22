@@ -21,6 +21,9 @@ export type LabelPrintSettings = { paper: '4x6' | '4x6_metric' | '2x4' | 'custom
 export type BusinessProfile = Account['business'] & { role: Account['role']; can_manage_purchases?: boolean; permissions?: string[]; permission_revision?: string; uses_legacy_access?: boolean; assigned_shop_id?: number | null };
 export type BusinessSwitcherStat = { business_id: number; products: number; locations: number };
 export type AuthResult = { token: string; user: Account['user']; businesses: BusinessProfile[]; authorization_expires_at?: string };
+export type PasswordChangeTicket = {
+  id: number; status: 'pending' | 'approved' | 'used' | 'rejected' | 'expired'; created_at: string; expires_at: string | null;
+};
 export type Employee = { id: number; name: string; phone: string; can_manage_locations: boolean; can_post_stock: boolean; can_manage_purchases: boolean; is_active?: boolean; team_role_id?: number | null; can_manage?: boolean; uses_legacy_access?: boolean; assigned_shop_id?: number | null };
 export type TeamRole = { id: number; name: string; permissions: string[]; revision: number; preserves_legacy_access?: boolean };
 export type Supplier = { id: string; name: string; phone: string; address: string; area: string; district: string; notes: string; payment_terms: string; image_url: string | null; to_pay: string; supplier_advance: string; supplier_ledger_id?: string | null; opening_payables?: { id: string; amount: string; paid: string; due: string }[] };
@@ -297,7 +300,16 @@ export const api = {
     request<{ sale: SaleRecord }>(`businesses/${businessId}/quotation-sale-drafts/${draftId}/`, 'POST', data, token, commandId),
   quotationDocumentUrl: (businessId: number, id: string, size: 'a4' | 'a5', output?: 'print' | 'share') =>
     `${apiBaseUrl()}/api/v1/businesses/${businessId}/quotations/${id}/documents/${size}/${output ? `?output=${output}` : ''}`,
+  inventorySettings: (token: string, businessId: number, days?: number) =>
+    request<{ expiry_warning_days: number }>(`businesses/${businessId}/inventory-settings/`, days === undefined ? 'GET' : 'PATCH',
+      days === undefined ? undefined : { expiry_warning_days: days }, token),
   login: (data: { phone: string; password: string }) => request<AuthResult>('auth/login/', 'POST', data),
+  requestPasswordChange: (phone: string, token?: string) =>
+    request<{ message: string }>('auth/password-change/', 'POST', { phone }, token),
+  passwordChangeStatus: (token: string) =>
+    request<{ ticket: PasswordChangeTicket | null }>('auth/password-change/', 'GET', undefined, token),
+  completePasswordChange: (data: { phone: string; code: string; password: string }, token?: string) =>
+    request<{ message: string }>('auth/password-change/complete/', 'POST', data, token),
   me: (token: string) => request<Omit<AuthResult, 'token'>>('auth/me/', 'GET', undefined, token),
   updateAccountProfile: (token: string, name: string) =>
     request<{ user: Account['user'] }>('auth/profile/', 'PATCH', { name }, token),
@@ -489,7 +501,7 @@ export const api = {
     request<{ reference_id: string }>(`businesses/${businessId}/stock/transfers/`, 'POST', data, token, commandId),
   fefo: (token: string, businessId: number, id: string, locationId: number) =>
     request<{ recommended_batch_ids: string[] }>(`businesses/${businessId}/products/${id}/fefo/?location_id=${locationId}`, 'GET', undefined, token),
-  moneyAccounts: (token: string, businessId: number, purpose?: 'in' | 'out' | 'expense' | 'transfer') =>
+  moneyAccounts: (token: string, businessId: number, purpose?: 'in' | 'out' | 'expense' | 'transfer' | 'ledger') =>
     request<{ accounts: MoneyAccount[]; available_money: string; ledger_accounts: { id: string; code?: string; name: string; type: string; system_managed?: boolean; balance: string }[]; party_accounts: { id: string; code: string; name: string; type: string; balance: string; contact_id: string; contact_name: string; party_type: 'customer' | 'supplier' }[]; income_accounts: { id: string; name: string; balance: string }[]; posted_revenue: string }>(`businesses/${businessId}/money/accounts/${purpose ? `?purpose=${purpose}` : ''}`, 'GET', undefined, token),
   createMoneyAccount: (token: string, businessId: number, data: { name: string; kind: MoneyAccount['kind']; masked_reference?: string; opening_balance?: string }, commandId: string) =>
     request<{ account: MoneyAccount }>(`businesses/${businessId}/money/accounts/`, 'POST', data, token, commandId),

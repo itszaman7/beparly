@@ -1,3 +1,4 @@
+import { workspaceAccess } from '@/features/auth/workspace-access';
 import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
@@ -47,6 +48,11 @@ function RoleLabels({ contact }: { contact: Contact }) {
 export function ContactsScreen() {
   const { session } = useAuth();
   const businessId = session?.account?.business.id;
+  const access = workspaceAccess(session?.account);
+  const createCustomer = access.has('contacts.customer_create');
+  const createSupplier = access.has('contacts.supplier_create');
+  const viewCustomer = access.has('contacts.customer_view');
+  const viewSupplier = access.has('contacts.supplier_view');
   const [items, setItems] = useState<Contact[]>([]);
   const [query, setQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
@@ -56,8 +62,8 @@ export function ContactsScreen() {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
-  const [customer, setCustomer] = useState(true);
-  const [supplier, setSupplier] = useState(false);
+  const [customer, setCustomer] = useState(createCustomer);
+  const [supplier, setSupplier] = useState(!createCustomer && createSupplier);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -70,9 +76,10 @@ export function ContactsScreen() {
   const load = useCallback(async (page = 1) => {
     if (!session || !businessId) return;
     const request = ++requestId.current;
+    if (!viewCustomer && !viewSupplier) { setItems([]); setLoading(false); setNextPage(null); return; }
     setLoading(true);
     try {
-      const result = await api.contacts(session.token, businessId, page, appliedQuery, role);
+      const result = await api.contacts(session.token, businessId, page, appliedQuery, viewCustomer && viewSupplier ? role : 'all');
       if (request !== requestId.current) return;
       setItems((current) => page === 1 ? result.contacts : [...current, ...result.contacts]);
       setNextPage(result.next_page);
@@ -82,7 +89,7 @@ export function ContactsScreen() {
     } finally {
       if (request === requestId.current) setLoading(false);
     }
-  }, [session, businessId, appliedQuery, role]);
+  }, [session, businessId, appliedQuery, role, viewCustomer, viewSupplier]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   async function save() {
@@ -92,7 +99,7 @@ export function ContactsScreen() {
     setBusy(true);
     setError('');
     try {
-      await api.createContact(session.token, businessId, { name: name.trim(), phone: phone.trim(), address: address.trim(), is_customer: customer, is_supplier: supplier });
+      await api.createContact(session.token, businessId, { name: name.trim(), phone: phone.trim(), address: address.trim(), is_customer: customer && createCustomer, is_supplier: supplier && createSupplier });
       setName(''); setPhone(''); setAddress(''); setAdding(false);
       await load();
     } catch (cause) {
@@ -104,10 +111,10 @@ export function ContactsScreen() {
 
   return <Shell title="Contacts" onRefresh={() => load()}>
     <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}><ImportShortcut kind="customers" /><ImportShortcut kind="suppliers" /></View>
-    <View style={styles.topRow}><View style={{ flex: 1, minWidth: 200 }}><Text style={styles.pageHeading}>Customers & suppliers</Text><Text style={styles.muted}>Find people, check dues, and open their account ledger.</Text></View><PartyButton label={adding ? 'Close form' : '+ Add contact'} primary onPress={() => setAdding(!adding)} /></View>
+    <View style={styles.topRow}><View style={{ flex: 1, minWidth: 200 }}><Text style={styles.pageHeading}>Customers & suppliers</Text><Text style={styles.muted}>Find people, check dues, and open their account ledger.</Text></View>{(createCustomer || createSupplier) && <PartyButton label={adding ? 'Close form' : '+ Add contact'} primary onPress={() => setAdding(!adding)} />}</View>
     <TextInput value={query} onChangeText={setQuery} placeholder="Search name, phone or location" placeholderTextColor="#83918B" style={styles.search} accessibilityLabel="Search contacts" />
-    <View style={styles.chips}><Chip label="All" selected={role === 'all'} onPress={() => setRole('all')} /><Chip label="Customers" selected={role === 'customer'} onPress={() => setRole('customer')} /><Chip label="Suppliers" selected={role === 'supplier'} onPress={() => setRole('supplier')} /></View>
-    {adding && <View style={styles.card}><Text style={styles.sectionTitle}>Add contact</Text><View style={styles.formRow}><Field label="Name" value={name} onChangeText={setName} /><Field label={customer ? 'Mobile number *' : 'Phone (optional)'} value={phone} onChangeText={setPhone} /><Field label="Address (optional)" value={address} onChangeText={setAddress} /></View><View style={styles.chips}><Chip label="Customer" selected={customer} onPress={() => setCustomer(!customer)} /><Chip label="Supplier" selected={supplier} onPress={() => setSupplier(!supplier)} /></View><PartyButton label={busy ? 'Saving…' : 'Save contact'} primary onPress={() => void save()} /></View>}
+    {viewCustomer && viewSupplier && <View style={styles.chips}><Chip label="All" selected={role === 'all'} onPress={() => setRole('all')} /><Chip label="Customers" selected={role === 'customer'} onPress={() => setRole('customer')} /><Chip label="Suppliers" selected={role === 'supplier'} onPress={() => setRole('supplier')} /></View>}
+    {adding && (createCustomer || createSupplier) && <View style={styles.card}><Text style={styles.sectionTitle}>Add contact</Text><View style={styles.formRow}><Field label="Name" value={name} onChangeText={setName} /><Field label={customer ? 'Mobile number *' : 'Phone (optional)'} value={phone} onChangeText={setPhone} /><Field label="Address (optional)" value={address} onChangeText={setAddress} /></View><View style={styles.chips}>{createCustomer && <Chip label="Customer" selected={customer} onPress={() => setCustomer(!customer)} />}{createSupplier && <Chip label="Supplier" selected={supplier} onPress={() => setSupplier(!supplier)} />}</View><PartyButton label={busy ? 'Saving…' : 'Save contact'} primary onPress={() => void save()} /></View>}
     {!!error && <Text style={styles.error}>{error}</Text>}
     <Text style={styles.caption}>{items.length} shown{nextPage ? ' · More available' : ''}</Text>
     {loading && !items.length ? <ActivityIndicator color="#006D64" /> : items.length ? items.map((item) => <View key={item.id} style={styles.card}>
@@ -115,8 +122,8 @@ export function ContactsScreen() {
         <View style={styles.balanceCopy}>{item.is_customer && <Text style={[styles.balance, Number(item.to_collect) > 0 && styles.due]}>To collect {money(item.to_collect)}</Text>}{item.is_supplier && <Text style={[styles.balance, Number(item.to_pay) > 0 && styles.due]}>To pay {money(item.to_pay)}</Text>}</View>
       </View>
       <View style={styles.actions}><PartyButton label="View details" onPress={() => router.push(`/contacts/${item.id}` as Href)} />
-        {item.is_customer && item.customer_ledger_id && <PartyButton label="Customer ledger" onPress={() => router.push(`/money/account/${item.customer_ledger_id}` as Href)} />}
-        {item.is_supplier && item.supplier_ledger_id && <PartyButton label="Supplier ledger" onPress={() => router.push(`/money/account/${item.supplier_ledger_id}` as Href)} />}
+        {workspaceAccess(session?.account).has('money.ledger') && item.is_customer && item.customer_ledger_id && <PartyButton label="Customer ledger" onPress={() => router.push(`/money/account/${item.customer_ledger_id}` as Href)} />}
+        {workspaceAccess(session?.account).has('money.ledger') && item.is_supplier && item.supplier_ledger_id && <PartyButton label="Supplier ledger" onPress={() => router.push(`/money/account/${item.supplier_ledger_id}` as Href)} />}
       </View>
     </View>) : <View style={styles.card}><Text style={styles.sectionTitle}>{appliedQuery || role !== 'all' ? 'No matching contacts' : 'No contacts yet'}</Text><Text style={styles.muted}>{appliedQuery || role !== 'all' ? 'Try another name, phone, location or role.' : 'Add a customer or supplier to get started.'}</Text></View>}
     {nextPage && !loading && <PartyButton label="Load more contacts" onPress={() => void load(nextPage)} />}
@@ -151,7 +158,7 @@ export function ContactDetailsScreen() {
     {!!error && <Text style={styles.error}>{error}</Text>}
     {loading && !contact ? <ActivityIndicator color="#006D64" /> : contact ? <>
       <View style={styles.profileHeader}><PartyAvatar name={contact.name} size={62} /><View style={{ flex: 1, minWidth: 180, gap: 4 }}><Text style={styles.profileName}>{contact.name}</Text><RoleLabels contact={contact} /></View>
-        <View style={styles.actions}>{contact.is_customer && contact.customer_ledger_id && <PartyButton label="View customer ledger" primary onPress={() => router.push(`/money/account/${contact.customer_ledger_id}` as Href)} />}{contact.is_supplier && contact.supplier_ledger_id && <PartyButton label="View supplier ledger" onPress={() => router.push(`/money/account/${contact.supplier_ledger_id}` as Href)} />}</View>
+        <View style={styles.actions}>{workspaceAccess(session?.account).has('money.ledger') && contact.is_customer && contact.customer_ledger_id && <PartyButton label="View customer ledger" primary onPress={() => router.push(`/money/account/${contact.customer_ledger_id}` as Href)} />}{workspaceAccess(session?.account).has('money.ledger') && contact.is_supplier && contact.supplier_ledger_id && <PartyButton label="View supplier ledger" onPress={() => router.push(`/money/account/${contact.supplier_ledger_id}` as Href)} />}</View>
       </View>
       <View style={styles.metrics}>{contact.is_customer && <PartyMetric label="Customer owes" value={money(contact.to_collect)} tone="due" />}{contact.is_supplier && <PartyMetric label="We owe supplier" value={money(contact.to_pay)} tone="due" />}{contact.is_customer && <PartyMetric label="Customer advance" value={money(contact.customer_advance)} />}{contact.is_supplier && <PartyMetric label="Supplier advance" value={money(contact.supplier_advance)} />}</View>
       <View style={styles.columns}><View style={[styles.sideColumn, stacked && styles.stackedColumn]}>
@@ -163,7 +170,7 @@ export function ContactDetailsScreen() {
           : <View style={styles.card}><Text style={styles.muted}>No sales found in the recent sales list.</Text></View>
           : statement.length ? statement.slice(0, 20).map((row, index) => <View key={`${row.date}-${row.kind}-${index}`} style={styles.card}><Text style={styles.balance}>{row.description}</Text><Text style={styles.muted}>{row.date} · {row.kind}</Text></View>)
           : <View style={styles.card}><Text style={styles.muted}>No activity yet.</Text></View>}
-        {tab === 'activity' && contact.customer_ledger_id && <PartyButton label="View customer ledger for amounts" onPress={() => router.push(`/money/account/${contact.customer_ledger_id}` as Href)} />}
+        {workspaceAccess(session?.account).has('money.ledger') && tab === 'activity' && contact.customer_ledger_id && <PartyButton label="View customer ledger for amounts" onPress={() => router.push(`/money/account/${contact.customer_ledger_id}` as Href)} />}
       </View></View>
     </> : !error ? <View style={styles.card}><Text style={styles.muted}>Contact not found.</Text></View> : null}
   </Shell>;

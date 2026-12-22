@@ -40,7 +40,7 @@ function parseSettings(draft: LabelDraft): LabelPrintSettings {
 export default function PrintSettings() {
   const { session, refreshBusinesses } = useAuth();
   const businessId = session?.account?.business.id;
-  const owner = session?.account?.role === 'owner';
+  const canEdit = session?.account?.role === 'owner' || !!session?.account?.permissions?.includes('settings.print');
   const [footer, setFooter] = useState('');
   const [savedFooter, setSavedFooter] = useState('');
   const [invoicePaper, setInvoicePaper] = useState<'A4' | 'A5'>('A4');
@@ -71,7 +71,7 @@ export default function PrintSettings() {
   useEffect(() => { const timeout = setTimeout(() => { void load(); }, 0); return () => clearTimeout(timeout); }, [load]);
 
   async function save() {
-    if (!session || !businessId || !owner || saving) return;
+    if (!session || !businessId || !canEdit || saving) return;
     setMessage('');
     let settings: LabelPrintSettings;
     try { settings = parseSettings(label); } catch (error) { setMessage((error as Error).message); return; }
@@ -118,7 +118,7 @@ export default function PrintSettings() {
     return <View key={key} style={styles.numberField}><Text style={styles.label}>{title}</Text>
       {hint ? <Text style={styles.hint}>{hint}</Text> : null}
       <TextInput value={label[key]} onChangeText={(value) => { setLabel((current) => ({ ...current, [key]: value })); setMessage(''); }}
-        editable={owner && !loading} keyboardType="decimal-pad" accessibilityLabel={title} style={styles.numberInput} />
+        editable={canEdit && !loading} keyboardType="decimal-pad" accessibilityLabel={title} style={styles.numberInput} />
     </View>;
   }
 
@@ -130,22 +130,22 @@ export default function PrintSettings() {
       <View style={styles.cardHeading}><AppSymbol name="receipt" color="#006D64" size={20} /><Text style={styles.cardTitle}>Invoice footer</Text></View>
       <Text style={styles.muted}>The message printed below invoice and receipt totals.</Text>
       <Text style={styles.label}>Invoice footer text</Text>
-      <TextInput value={footer} onChangeText={(value) => { setFooter(value); setMessage(''); }} editable={owner && !loading} maxLength={500} multiline placeholder="Leave blank to hide the footer" placeholderTextColor="#82908A" style={styles.input} accessibilityLabel="Invoice footer text" />
+      <TextInput value={footer} onChangeText={(value) => { setFooter(value); setMessage(''); }} editable={canEdit && !loading} maxLength={500} multiline placeholder="Leave blank to hide the footer" placeholderTextColor="#82908A" style={styles.input} accessibilityLabel="Invoice footer text" />
       <Text style={styles.hint}>{footer.length}/500 characters · Blank hides the footer.</Text>
     </View>
     <View style={styles.card}>
       <View style={styles.cardHeading}><AppSymbol name="receipt" color="#006D64" size={20} /><Text style={styles.cardTitle}>Invoice and receipt paper</Text></View>
       <Text style={styles.muted}>These are the default PDF sizes. You can change paper for an individual print preview.</Text>
       <Text style={styles.label}>Invoice</Text>
-      <View style={styles.grid}>{(['A4', 'A5'] as const).map(value => <Pressable key={value} disabled={!owner || loading} onPress={() => setInvoicePaper(value)} style={[styles.select, { flexGrow: 1, backgroundColor: invoicePaper === value ? '#DDF3EF' : 'white' }]}><Text style={styles.selectText}>{value}</Text></Pressable>)}</View>
+      <View style={styles.grid}>{(['A4', 'A5'] as const).map(value => <Pressable key={value} disabled={!canEdit || loading} onPress={() => setInvoicePaper(value)} style={[styles.select, { flexGrow: 1, backgroundColor: invoicePaper === value ? '#DDF3EF' : 'white' }]}><Text style={styles.selectText}>{value}</Text></Pressable>)}</View>
       <Text style={styles.label}>Receipt roll</Text>
-      <View style={styles.grid}>{(['58mm', '80mm'] as const).map(value => <Pressable key={value} disabled={!owner || loading} onPress={() => setReceiptPaper(value)} style={[styles.select, { flexGrow: 1, backgroundColor: receiptPaper === value ? '#DDF3EF' : 'white' }]}><Text style={styles.selectText}>{value === '58mm' ? '58 mm' : '80 mm'}</Text></Pressable>)}</View>
+      <View style={styles.grid}>{(['58mm', '80mm'] as const).map(value => <Pressable key={value} disabled={!canEdit || loading} onPress={() => setReceiptPaper(value)} style={[styles.select, { flexGrow: 1, backgroundColor: receiptPaper === value ? '#DDF3EF' : 'white' }]}><Text style={styles.selectText}>{value === '58mm' ? '58 mm' : '80 mm'}</Text></Pressable>)}</View>
     </View>
     <View style={styles.card}>
       <View style={styles.cardHeading}><AppSymbol name="receipt" color="#006D64" size={20} /><Text style={styles.cardTitle}>Paper size</Text></View>
       <Text style={styles.muted}>Choose the label paper loaded in your printer.</Text>
       <Text style={styles.label}>Paper size</Text>
-      <Pressable onPress={() => setPaperOpen((open) => !open)} accessibilityRole="button" accessibilityState={{ expanded: paperOpen }} accessibilityLabel="Choose label paper size" style={styles.select}>
+      <Pressable disabled={!canEdit || loading} onPress={() => setPaperOpen((open) => !open)} accessibilityRole="button" accessibilityState={{ expanded: paperOpen }} accessibilityLabel="Choose label paper size" style={styles.select}>
         <Text style={styles.selectText}>{paperOptions.find((item) => item.value === label.paper)?.title}</Text><AppSymbol name="down" color="#52635E" size={18} />
       </Pressable>
       {paperOpen && <View style={styles.options}>{paperOptions.map((item) => <Pressable key={item.value} onPress={() => {
@@ -165,7 +165,7 @@ export default function PrintSettings() {
         {numberField('scale_percent', 'Scale (%)', '100 = exact size')}
         {numberField('inner_padding_mm', 'Inner padding (mm)')}
         <View style={styles.numberField}><Text style={styles.label}>Rotation</Text>
-          <Pressable onPress={() => setRotationOpen((open) => !open)} accessibilityRole="button" accessibilityState={{ expanded: rotationOpen }} style={styles.select}>
+          <Pressable disabled={!canEdit || loading} onPress={() => setRotationOpen((open) => !open)} accessibilityRole="button" accessibilityState={{ expanded: rotationOpen }} style={styles.select}>
             <Text style={styles.selectText}>{label.rotation}° {label.rotation === 0 ? '(Normal)' : ''}</Text><AppSymbol name="down" color="#52635E" size={18} />
           </Pressable>
           {rotationOpen && <View style={styles.options}>{([0, 90, 180, 270] as const).map((rotation) => <Pressable key={rotation} onPress={() => { setLabel((current) => ({ ...current, rotation })); setRotationOpen(false); setMessage(''); }} accessibilityRole="button" style={styles.option}><Text style={styles.selectText}>{rotation}°</Text></Pressable>)}</View>}
@@ -184,7 +184,7 @@ export default function PrintSettings() {
       <View style={styles.previewRule} />
       <Text style={styles.previewText}>{footer.trim() || 'No footer text'}</Text>
     </View>
-    {owner ? <Pressable onPress={() => void save()} accessibilityRole="button" disabled={loading || saving || !dirty} style={[styles.save, (loading || saving || !dirty) && styles.disabled]}><Text style={styles.saveText}>{saving ? 'Saving…' : 'Save print settings'}</Text></Pressable> : <Text style={styles.muted}>Only the business owner can change print settings.</Text>}
+    {canEdit ? <Pressable onPress={() => void save()} accessibilityRole="button" disabled={loading || saving || !dirty} style={[styles.save, (loading || saving || !dirty) && styles.disabled]}><Text style={styles.saveText}>{saving ? 'Saving…' : 'Save print settings'}</Text></Pressable> : <Text style={styles.muted}>Your role can view print settings only.</Text>}
     {message ? <Text style={styles.message}>{message}</Text> : null}
   </RefreshableScrollView></SafeAreaView>;
 }

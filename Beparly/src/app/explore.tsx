@@ -75,6 +75,8 @@ export default function AccountScreen() {
       </View>}
     </> : <Text style={ui.muted}>Ask your administrator for an invitation to join a shop.</Text>}
     <View style={ui.list}>
+      <AccountRow title="Change password" detail="Request administrator approval for your account" icon="account" onPress={() => router.push('/password-change')} />
+      <View style={ui.divider} />
       <AccountRow title="Enter team verification code" icon="account" onPress={() => router.push('/register')} />
     </View>
     <AccountError message={error} />

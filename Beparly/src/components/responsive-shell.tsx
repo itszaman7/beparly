@@ -1,3 +1,4 @@
+import { workspaceAccess } from '@/features/auth/workspace-access';
 import { router, usePathname, type Href } from 'expo-router';
 import { useState, type ReactNode } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -25,13 +26,21 @@ export function ResponsiveShell({ children }: { children: ReactNode }) {
   const wide = width >= TABLET_WIDTH && !!session?.account && !isFocusedRoute(pathname);
 
   const full = width >= DESKTOP_WIDTH;
-  const owner = session?.account?.role === 'owner';
-  const canPurchase = owner || !!session?.account?.can_manage_purchases;
+  const access = workspaceAccess(session?.account);
+  const { owner } = access;
+  const financeLinks = [
+    ...(access.money ? [item('Money', '/money', 'money', '/money', '/finance')] : []),
+    ...(access.reports ? [item('Reports', '/reports', 'reports', '/reports')] : []),
+  ];
   const groups: { title: string; links: NavItem[] }[] = [
     { title: 'Workspace', links: [item('Home', '/', 'home', '/'), item('Sales', '/sales-hub', 'sale', '/sales-hub', '/sales'), item('Inventory', '/inventory', 'stock', '/inventory')] },
-    { title: 'Trade', links: [item('Products', '/products', 'products', '/products'), item('Stock locations', '/stock', 'location', '/stock'),
-      ...(canPurchase ? [item('Purchases', '/purchases', 'purchase', '/purchases')] : []),
-      item('Contacts', '/contacts', 'parties', '/contacts'), ...(canPurchase ? [item('Suppliers', '/suppliers', 'parties', '/suppliers')] : [])] },
+    { title: 'Trade', links: [
+      ...(access.products ? [item('Products', '/products', 'products', '/products')] : []),
+      ...(access.stock ? [item('Stock locations', '/stock', 'location', '/stock')] : []),
+      ...(access.purchases ? [item('Purchases', '/purchases', 'purchase', '/purchases')] : []),
+      ...(access.contacts ? [item('Contacts', '/contacts', 'parties', '/contacts')] : []),
+      ...(access.suppliers ? [item('Suppliers', '/suppliers', 'parties', '/suppliers')] : [])] },
+    ...(!owner && financeLinks.length ? [{ title: 'Finance', links: financeLinks }] : []),
     ...(owner ? [{ title: 'Finance', links: [item('Finance', '/finance', 'money', '/finance'), item('Money', '/money', 'receive', '/money'),
       item('Dues', '/dues', 'dues', '/dues'), item('Reports', '/reports', 'reports', '/reports')] }] : []),
     { title: 'Account', links: [item('Settings', '/more', 'edit', '/more', '/business-settings', '/print-settings', '/media'),
@@ -48,7 +57,7 @@ export function ResponsiveShell({ children }: { children: ReactNode }) {
           {full && <View><Text style={styles.brandTitle}>GotiBooks</Text><Text style={styles.brandCaption}>Business workspace</Text></View>}
         </Pressable>
         <ScrollView style={styles.navScroll} contentContainerStyle={styles.navContent} showsVerticalScrollIndicator={false}>
-          {groups.map((group) => <View key={group.title} style={styles.group}>
+          {groups.filter(group => group.links.length).map((group) => <View key={group.title} style={styles.group}>
             {full && <Text style={styles.groupTitle}>{group.title}</Text>}
             {group.links.map((link) => {
               const selected = active?.href === link.href;

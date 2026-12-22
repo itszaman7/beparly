@@ -1,3 +1,4 @@
+import { workspaceAccess } from '@/features/auth/workspace-access';
 import { router, useFocusEffect, usePathname, type Href } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import { Image, Keyboard, Modal, Pressable, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
@@ -26,6 +27,7 @@ export default function SalesHome() {
   const wide = width >= TABLET_WIDTH;
   const isTab = usePathname() === '/sales-hub';
   const { session } = useAuth();
+  const access = workspaceAccess(session?.account);
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [nextPage, setNextPage] = useState<number | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -40,12 +42,12 @@ export default function SalesHome() {
   const clearSelection = selection.clear;
 
   const load = useCallback(async () => {
-    if (!session?.account) return;
+    if (!session?.account || !access.sales) return;
     try {
       const result = await api.sales(session.token, session.account.business.id);
       setSales(result.sales); setNextPage(result.next_page); setError('');
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not load sales.'); }
-  }, [session]);
+  }, [session, access.sales]);
   useFocusEffect(useCallback(() => { void load(); return clearSelection; }, [load, clearSelection]));
 
   const loadOlder = async () => {
@@ -94,18 +96,21 @@ export default function SalesHome() {
     <View style={styles.header}>
       {!isTab && <Pressable onPress={() => router.canGoBack() ? router.back() : router.replace('/' as Href)} accessibilityRole="button" accessibilityLabel="Back" style={styles.back}><ChevronLeft size={23} color={palette.ink} /></Pressable>}
       <View style={styles.headerCopy}><Text style={styles.title}>Sales</Text><Text style={styles.subtitle}>Invoices and checkout</Text></View>
-      <Pressable onPress={() => { dismissInput(); setSalePickerOpen(true); }} accessibilityRole="button" accessibilityLabel="New Sale" style={styles.newSale}><Plus size={19} color="white" /><Text style={styles.newSaleText}>New Sale</Text></Pressable>
+      {access.checkout && <Pressable onPress={() => { dismissInput(); setSalePickerOpen(true); }} accessibilityRole="button" accessibilityLabel="New Sale" style={styles.newSale}><Plus size={19} color="white" /><Text style={styles.newSaleText}>New Sale</Text></Pressable>}
     </View>
     <RefreshableScrollView onRefresh={load} style={styles.page} contentContainerStyle={styles.pageContent} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-      <View style={styles.scanRow}>
+      {access.checkout && <View style={styles.scanRow}>
         <Pressable onPress={() => { dismissInput(); router.push('/sales/checkout?mode=quick&scan=1' as Href); }} accessibilityRole="button" accessibilityLabel="Open barcode scanner checkout" style={styles.scanButton}>
           <Barcode size={20} color={palette.primaryDeep} /><View style={styles.scanCopy}><Text style={styles.scanTitle}>Barcode scanner</Text><Text style={styles.scanHint}>USB / Bluetooth</Text></View>
         </Pressable>
         <Pressable onPress={() => { dismissInput(); router.push('/sales/checkout?mode=quick&camera=1' as Href); }} accessibilityRole="button" accessibilityLabel="Open phone camera checkout" style={styles.scanButton}>
           <Camera size={20} color={palette.primaryDeep} /><View style={styles.scanCopy}><Text style={styles.scanTitle}>Phone camera</Text><Text style={styles.scanHint}>Scan with device</Text></View>
         </Pressable>
-      </View>
-
+      </View>}
+      {access.quotations && <Pressable style={styles.olderButton} onPress={() => router.push('/sales/quotations')} accessibilityRole="button">
+        <Text style={styles.olderText}>Quotations</Text>
+      </Pressable>}
+      {access.sales ? <>
       <View style={styles.kpiGrid}>
         <Kpi icon="sale" label="Sales" value={String(summary.count)} tone="#006D64" />
         <Kpi icon="money" label="Revenue" value={`৳${summary.revenue.toFixed(2)}`} tone="#2C70C9" />
@@ -130,6 +135,7 @@ export default function SalesHome() {
       {filtered.length === 0 && !error ? <View style={styles.empty}><AppSymbol name={filters.dueOnly ? 'dues' : 'sale'} size={27} color={palette.primaryDeep} /><Text style={styles.emptyTitle}>{filters.dueOnly ? 'No outstanding dues' : 'No sales match these filters'}</Text><Text style={styles.emptyCopy}>{nextPage ? 'No match in loaded sales. Load older sales to keep looking.' : 'Try another period, type, or search term.'}</Text></View> : null}
       {filtered.length > PAGE_SIZE ? <View style={styles.pagination}><Pressable disabled={page <= 1} onPress={() => setPage((value) => value - 1)} style={[styles.pageButton, page <= 1 && styles.pageDisabled]}><Text style={styles.pageText}>Previous</Text></Pressable><Text style={styles.pageNumber}>Page {page} of {pageCount}</Text><Pressable disabled={page >= pageCount} onPress={() => setPage((value) => value + 1)} style={[styles.pageButton, page >= pageCount && styles.pageDisabled]}><Text style={styles.pageText}>Next</Text></Pressable></View> : null}
       {nextPage ? <Pressable disabled={loadingOlder} onPress={() => void loadOlder()} style={[styles.olderButton, loadingOlder && styles.pageDisabled]}><Text style={styles.olderText}>{loadingOlder ? 'Loading older sales…' : 'Load older sales'}</Text></Pressable> : null}
+      </> : <Text style={styles.emptyCopy}>Your role does not include sales history.</Text>}
     </RefreshableScrollView>
 
     {filterOpen && <SalesFilterSheet value={filters} onClose={() => setFilterOpen(false)} onApply={(next) => { selection.clear(); setFilters(next); setPage(1); setFilterOpen(false); }} />}

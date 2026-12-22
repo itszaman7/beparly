@@ -1,3 +1,4 @@
+import { workspaceAccess } from '@/features/auth/workspace-access';
 import { useFocusEffect, type Href } from 'expo-router';
 import { useCallback, useState } from 'react';
 
@@ -77,6 +78,7 @@ export function InventoryHub() {
   const { session } = useAuth();
   const token = session?.token;
   const businessId = session?.account?.business.id;
+  const access = workspaceAccess(session?.account);
   const [summary, setSummary] = useState<ProductSummary | null>(null);
   const [locations, setLocations] = useState<StockLocation[]>([]);
   const [loadedScope, setLoadedScope] = useState('');
@@ -87,22 +89,26 @@ export function InventoryHub() {
     if (!token || !businessId) return;
     const scope = `${businessId}:${retry}`;
     let active = true;
+    if (!access.products) return;
     void Promise.all([api.productSummary(token, businessId), api.locations(token, businessId)])
       .then(([products, places]) => { if (active) { setSummary(products); setLocations(places.locations); setLoadedScope(scope); setError(''); } })
       .catch((cause) => { if (active) { setLoadedScope(scope); setError(cause instanceof Error ? cause.message : 'Could not load inventory figures.'); } })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [token, businessId, retry]));
+  }, [token, businessId, retry, access.products]));
   const shops = locations.filter((place) => place.type === 'shop' && place.is_active).length;
   const warehouses = locations.filter((place) => place.type === 'warehouse' && place.is_active).length;
   const active = summary?.active_products ?? 0;
   const low = summary?.low_stock ?? 0;
   const out = summary?.out_of_stock ?? 0;
-  const actions = session?.account?.role === 'owner' || session?.account?.can_manage_purchases ? inventoryActions : inventoryActions.filter((action) => action.title !== 'Suppliers');
+  const actions = inventoryActions.filter(action => action.title === 'Products' ? access.products
+    : action.title === 'Suppliers' ? access.suppliers : access.stock);
+  if (access.createProduct && !access.products) actions.push({ title: 'Add product', caption: 'Create a product', icon: 'plus', href: '/products/new', color: palette.blue, background: palette.blueSoft });
   if (!businessId) return <HubPage eyebrow="CATALOG & STORAGE" title="Inventory" subtitle="Set up a business on Home to see inventory." />;
   return <HubPage eyebrow="CATALOG & STORAGE" title="Inventory" subtitle="Products and the places you keep them." onRefresh={() => setRetry((value) => value + 1)} refreshing={retry > 0 && loadedScope !== `${businessId}:${retry}`}>
     <HubSectionTitle title="Quick actions" />
     <HubActions actions={actions} />
+    {access.products && <>
     <HubSectionTitle title="Stock snapshot" detail="Live business data" />
     <HubState loading={loading || loadedScope !== `${businessId}:${retry}`} error={error} onRetry={() => { setLoading(true); setRetry((value) => value + 1); }}>
       <HubMetrics items={[{ label: 'Active products', value: String(active) }, { label: 'Low stock', value: String(low), color: palette.amber },
@@ -112,7 +118,8 @@ export function InventoryHub() {
       <HubChart title="Storage locations" subtitle="Active shops and warehouses" color={palette.purple}
         bars={[{ label: 'Shops', value: shops }, { label: 'Warehouses', value: warehouses }]} empty="No active shops or warehouses yet." />
     </HubState>
-    <HubLink title="All storage units" detail="View shops, warehouses, and their stock" href="/stock" />
+    </>}
+    {access.stock && <HubLink title="All storage units" detail="View shops, warehouses, and their stock" href="/stock" />}
   </HubPage>;
 }
 

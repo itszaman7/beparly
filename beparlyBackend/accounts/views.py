@@ -99,22 +99,28 @@ def login(request):
     try:
         data = body(request)
         phone = normalize_phone(data.get('phone', ''))
-        password = required_text(data, 'password', 'Password', 256)
+        password = data.get('password')
+        if not isinstance(password, str) or not password or len(password) > 256:
+            raise ValueError('Enter your password.')
     except (ValidationError, ValueError):
         return error('invalid_credentials', 'Check your phone number and password.', 401)
     # Bound repeated attempts per phone and source address. A shared cache is needed for multi-worker deployment.
     key = 'login:' + hashlib.sha256(f'{phone}:{request.META.get("REMOTE_ADDR", "")}'.encode()).hexdigest()
     if cache.get(key, 0) >= 10:
         return error('too_many_attempts', 'Too many attempts. Try again in 15 minutes.', 429)
-    user = authenticate(request, phone=phone, password=password)
-    if not user or not user.is_active:
-        try:
-            cache.incr(key)
-        except ValueError:
-            cache.set(key, 1, timeout=900)
-        return error('invalid_credentials', 'Check your phone number and password.', 401)
-    cache.delete(key)
-    return JsonResponse({'token': AuthSession.issue(user), **account_data(user)})
+    with transaction.atomic():
+        # Serialize login with password recovery so an old password cannot issue
+        # a new session after recovery has revoked the user's existing sessions.
+        User.objects.select_for_update().filter(phone=phone).first()
+        user = authenticate(request, phone=phone, password=password)
+        if not user or not user.is_active:
+            try:
+                cache.incr(key)
+            except ValueError:
+                cache.set(key, 1, timeout=900)
+            return error('invalid_credentials', 'Check your phone number and password.', 401)
+        cache.delete(key)
+        return JsonResponse({'token': AuthSession.issue(user), **account_data(user)})
 
 
 @csrf_exempt

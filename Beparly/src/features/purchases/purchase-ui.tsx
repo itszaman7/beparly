@@ -1,3 +1,4 @@
+import { workspaceAccess } from '@/features/auth/workspace-access';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
@@ -95,7 +96,7 @@ export function SuppliersScreen() {
   useFocusEffect(useCallback(() => { void load(1); }, [load]));
   return <Screen title="Suppliers" icon="parties" backTo="/more" wide onRefresh={() => load(1)}>
     <ImportShortcut kind="suppliers" />
-    <View style={supplierStyles.topRow}><View style={{ flex: 1, minWidth: 180 }}><Text style={supplierStyles.pageHeading}>Supplier directory</Text><Text style={styles.muted}>Check payables, purchases and supplier account history.</Text></View><PartyButton label="+ Add supplier" primary onPress={() => router.push('/suppliers/new')} /></View>
+    <View style={supplierStyles.topRow}><View style={{ flex: 1, minWidth: 180 }}><Text style={supplierStyles.pageHeading}>Supplier directory</Text><Text style={styles.muted}>Check payables, purchases and supplier account history.</Text></View>{workspaceAccess(session?.account).editSupplier && <PartyButton label="+ Add supplier" primary onPress={() => router.push('/suppliers/new')} />}</View>
     <TextInput value={search} onChangeText={setSearch} placeholder="Search supplier name or phone" placeholderTextColor="#83918B" style={supplierStyles.search} accessibilityLabel="Search suppliers" />
     <ErrorText value={error} />
     <Text style={supplierStyles.caption}>{items.length} shown{page ? ' · More available' : ''}</Text>
@@ -105,7 +106,7 @@ export function SuppliersScreen() {
         <View style={{ alignItems: 'flex-end', gap: 4 }}><Text style={[supplierStyles.balance, Number(item.to_pay) > 0 && supplierStyles.due]}>To pay ৳{currency(item.to_pay)}</Text><Text style={styles.muted}>Advance ৳{currency(item.supplier_advance)}</Text></View>
       </View>
       <View style={supplierStyles.actions}><PartyButton label="View details" onPress={() => router.push(`/suppliers/${item.id}` as Href)} />
-        {session?.account?.role === 'owner' && item.supplier_ledger_id && <PartyButton label="Supplier ledger" onPress={() => router.push(`/money/account/${item.supplier_ledger_id}` as Href)} />}
+        {(session?.account?.role === 'owner' || session?.account?.permissions?.includes('money.ledger')) && item.supplier_ledger_id && <PartyButton label="Supplier ledger" onPress={() => router.push(`/money/account/${item.supplier_ledger_id}` as Href)} />}
       </View>
     </View>) : !error ? <View style={styles.card}><Text style={styles.heading}>{search ? 'No matching suppliers' : 'No suppliers yet'}</Text><Text style={styles.muted}>{search ? 'Try another name or phone.' : 'Add a supplier to start recording purchases.'}</Text></View> : null}
     {page && !loading && <Action label="Load more" secondary onPress={() => void load(page)} />}
@@ -195,6 +196,7 @@ export function SupplierDetailScreen() {
   const [target, setTarget] = useState('');
   const [accountId, setAccountId] = useState('');
   const [amount, setAmount] = useState('');
+  const access = workspaceAccess(session?.account);
   const [detailTab, setDetailTab] = useState<'purchases' | 'activity' | 'money'>('purchases');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -204,13 +206,15 @@ export function SupplierDetailScreen() {
     const business = session.account.business.id;
     try {
       const [supplierResult, purchaseResult, activityResult, accountResult] = await Promise.all([
-        api.supplier(session.token, business, id), api.purchases(session.token, business, 1, id),
-        api.supplierActivity(session.token, business, id), api.purchasePaymentAccounts(session.token, business)]);
+        api.supplier(session.token, business, id),
+        access.purchases ? api.purchases(session.token, business, 1, id) : { purchases: [], next_page: null },
+        access.paySupplier ? api.supplierActivity(session.token, business, id) : { activity: [], next_page: null },
+        access.paySupplier ? api.purchasePaymentAccounts(session.token, business) : { accounts: [] }]);
       setSupplier(supplierResult.supplier); setPurchases(purchaseResult.purchases); setNextPurchases(purchaseResult.next_page);
       setActivity(activityResult.activity); setNextActivity(activityResult.next_page); setAccounts(accountResult.accounts);
       setAccountId(current => current || accountResult.accounts.find(item => item.is_default)?.id || ''); setError('');
     } catch (cause) { setError(message(cause)); }
-  }, [session, id]);
+  }, [session, id, access.purchases, access.paySupplier]);
   useFocusEffect(useCallback(() => { void load(); return clearSelection; }, [load, clearSelection]));
   async function postAction() {
     if (!session?.account || !supplier) return;
@@ -231,8 +235,8 @@ export function SupplierDetailScreen() {
       <View style={supplierStyles.profileHeader}>
         {supplier.image_url ? <Image source={{ uri: resolveAssetUrl(supplier.image_url) || '' }} style={supplierStyles.profileImage} contentFit="cover" /> : <PartyAvatar name={supplier.name} size={62} />}
         <View style={{ flex: 1, minWidth: 180, gap: 4 }}><Text style={supplierStyles.profileName}>{supplier.name}</Text><Text style={supplierStyles.role}>SUPPLIER</Text></View>
-        <View style={supplierStyles.actions}><PartyButton label="Edit supplier" onPress={() => router.push(`/suppliers/${id}/edit` as Href)} /><PartyButton label="New purchase" primary onPress={() => router.push('/purchases/new')} />
-          {session?.account?.role === 'owner' && supplier.supplier_ledger_id && <PartyButton label="View supplier ledger" onPress={() => router.push(`/money/account/${supplier.supplier_ledger_id}` as Href)} />}
+        <View style={supplierStyles.actions}>{workspaceAccess(session?.account).editSupplier && <PartyButton label="Edit supplier" onPress={() => router.push(`/suppliers/${id}/edit` as Href)} />}{workspaceAccess(session?.account).draftPurchase && <PartyButton label="New purchase" primary onPress={() => router.push('/purchases/new')} />}
+          {(session?.account?.role === 'owner' || session?.account?.permissions?.includes('money.ledger')) && supplier.supplier_ledger_id && <PartyButton label="View supplier ledger" onPress={() => router.push(`/money/account/${supplier.supplier_ledger_id}` as Href)} />}
         </View>
       </View>
       <View style={supplierStyles.metrics}><PartyMetric label="We owe supplier" value={`৳${currency(supplier.to_pay)}`} tone="due" /><PartyMetric label="Supplier advance" value={`৳${currency(supplier.supplier_advance)}`} /><PartyMetric label="Purchases shown" value={String(purchases.length)} /></View>
@@ -242,8 +246,8 @@ export function SupplierDetailScreen() {
           {!!supplier.notes && <View style={styles.card}><Text style={styles.heading}>Notes</Text><Text style={styles.muted}>{supplier.notes}</Text></View>}
         </View>
         <View style={supplierStyles.mainColumn}>
-           <View style={supplierStyles.tabs}><Choice label="Purchases" selected={detailTab === 'purchases'} onPress={() => setDetailTab('purchases')} /><Choice label="Activity" selected={detailTab === 'activity'} onPress={() => { selection.clear(); setDetailTab('activity'); }} /><Choice label="Supplier money" selected={detailTab === 'money'} onPress={() => { selection.clear(); setDetailTab('money'); }} /></View>
-          {detailTab === 'purchases' && <>
+           {access.paySupplier && <View style={supplierStyles.tabs}><Choice label="Purchases" selected={detailTab === 'purchases'} onPress={() => setDetailTab('purchases')} /><Choice label="Activity" selected={detailTab === 'activity'} onPress={() => { selection.clear(); setDetailTab('activity'); }} /><Choice label="Supplier money" selected={detailTab === 'money'} onPress={() => { selection.clear(); setDetailTab('money'); }} /></View>}
+          {access.purchases && detailTab === 'purchases' && <>
              <SelectionToolbar type="purchase" rows={purchases} {...selection} onChanged={() => void load()} />
              {purchases.length ? purchases.map(item => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`${item.number || 'Draft purchase'}, ${item.status}${selection.selecting ? ', tap to select' : ', long press to select'}`} accessibilityState={{ selected: selection.selected.includes(item.id) }} style={[styles.card, selection.selected.includes(item.id) && { borderColor: '#006D64', backgroundColor: '#DDF3EF' }]} onLongPress={() => selection.longPress(item.id)} onPress={() => selection.press(item.id, () => router.push(`/purchases/${item.id}` as Href))}><View style={supplierStyles.purchaseRow}><View style={{ flex: 1 }}><Text style={supplierStyles.link}>{item.number ? displayDocumentNumber(item.number) : 'Draft purchase'}</Text><Text style={styles.muted}>{item.created_at.slice(0, 10)} · {item.status}</Text></View><View style={{ alignItems: 'flex-end' }}><Text style={supplierStyles.balance}>৳{currency(item.total)}</Text><Text style={styles.muted}>Due ৳{currency(item.due)}</Text></View></View></Pressable>)
               : <View style={styles.card}><Text style={styles.muted}>No purchases yet.</Text></View>}
@@ -254,7 +258,7 @@ export function SupplierDetailScreen() {
                 .catch(cause => setError(message(cause)));
             }} />}
           </>}
-          {detailTab === 'activity' && <>
+          {access.paySupplier && detailTab === 'activity' && <>
             {activity.length ? activity.map(item => <View key={item.id} style={styles.card}><Text style={supplierStyles.balance}>{item.description}</Text><Text style={styles.muted}>{item.created_at.slice(0, 10)} · {item.account}</Text></View>) : <View style={styles.card}><Text style={styles.muted}>No supplier activity yet.</Text></View>}
             {nextActivity && <Action label="More activity" secondary onPress={() => {
               if (!session?.account) return;
@@ -262,9 +266,9 @@ export function SupplierDetailScreen() {
                 .then(result => { setActivity(current => [...current, ...result.activity]); setNextActivity(result.next_page); })
                 .catch(cause => setError(message(cause)));
             }} />}
-            {session?.account?.role === 'owner' && supplier.supplier_ledger_id && <PartyButton label="View supplier ledger for amounts" onPress={() => router.push(`/money/account/${supplier.supplier_ledger_id}` as Href)} />}
+            {(session?.account?.role === 'owner' || session?.account?.permissions?.includes('money.ledger')) && supplier.supplier_ledger_id && <PartyButton label="View supplier ledger for amounts" onPress={() => router.push(`/money/account/${supplier.supplier_ledger_id}` as Href)} />}
           </>}
-          {detailTab === 'money' && <View style={styles.card}>
+          {access.paySupplier && detailTab === 'money' && <View style={styles.card}>
             <Text style={styles.heading}>Record supplier money</Text><Text style={styles.muted}>The server checks each amount before posting.</Text>
             <View style={styles.row}>{(['payment', 'advance', 'advance_refund', 'payment_refund', 'apply_advance', 'allocation_reversal'] as const).map(item =>
               <Choice key={item} label={item.replaceAll('_', ' ')} selected={kind === item} onPress={() => { setKind(item); setTarget(''); commandId.current = command(); }} />)}</View>
@@ -301,7 +305,7 @@ export function PurchasesScreen() {
     } catch (cause) { setError(message(cause)); }
   }, [session]);
   useFocusEffect(useCallback(() => { void load(); return clearSelection; }, [load, clearSelection]));
-  return <Screen title="Purchases" backTo="/more" wide onRefresh={() => load()}><Action label="New purchase" icon="plus" onPress={() => router.push('/purchases/new')} />
+  return <Screen title="Purchases" backTo="/more" wide onRefresh={() => load()}>{workspaceAccess(session?.account).draftPurchase && <Action label="New purchase" icon="plus" onPress={() => router.push('/purchases/new')} />}
      <SelectionToolbar type="purchase" rows={rows} {...selection} onChanged={() => void load()} />
      <ErrorText value={error} />{rows.length === 0 && !error && <Text style={styles.muted}>No purchases yet.</Text>}
      {rows.map(item => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`${item.number || 'Draft purchase'}, ${item.status}${selection.selecting ? ', tap to select' : ', long press to select'}`} accessibilityState={{ selected: selection.selected.includes(item.id) }} style={[styles.card, selection.selected.includes(item.id) && { borderColor: '#006D64', backgroundColor: '#DDF3EF' }]} onLongPress={() => selection.longPress(item.id)} onPress={() => selection.press(item.id, () => router.push(`/purchases/${item.id}` as Href))}>

@@ -84,7 +84,7 @@ def money_accounts(request, business_id):
     if request.method not in ('GET', 'POST'):
         return error('method_not_allowed', 'Use GET or POST.', 405)
     purpose = request.GET.get('purpose') if request.method == 'GET' else None
-    choices = {'in': 'money.in', 'out': 'money.out', 'expense': 'money.expense', 'transfer': 'money.transfer'}
+    choices = {'in': 'money.in', 'out': 'money.out', 'expense': 'money.expense', 'transfer': 'money.transfer', 'ledger': 'money.ledger'}
     read_permission = choices.get(purpose, MONEY_BALANCES)
     member, problem = owner(request, business_id, read_permission if request.method == 'GET' else 'money.manage_accounts')
     if problem:

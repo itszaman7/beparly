@@ -1,9 +1,11 @@
 from django.urls import path
 
-from . import team_roles, team_verification, views
+from . import password_change, team_roles, team_verification, views
 
 urlpatterns = [
     path('auth/login/', views.login),
+    path('auth/password-change/', password_change.requests),
+    path('auth/password-change/complete/', password_change.complete),
     path('auth/logout/', views.logout),
     path('auth/me/', views.me),
     path('auth/profile/', views.account_profile),

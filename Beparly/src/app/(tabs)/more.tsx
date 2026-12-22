@@ -1,3 +1,4 @@
+import { workspaceAccess } from '@/features/auth/workspace-access';
 import { router, type Href } from 'expo-router';
 import { useState } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -11,14 +12,21 @@ export default function More() {
   const { session, refreshBusinesses, signOut } = useAuth();
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState('');
+  const access = workspaceAccess(session?.account);
   const items = [
-    ['Quotations', '/sales/quotations', 'duplicate'] as const,
+    ...(access.quotations ? [['Quotations', '/sales/quotations', 'duplicate'] as const] : []),
+    ...(!access.owner && access.purchases ? [['Purchases', '/purchases', 'purchase'] as const] : []),
+    ...(!access.owner && access.reports ? [['Reports and dues', '/reports', 'reports'] as const] : []),
+    ...(access.has('audit.view') ? [['Change history', '/stock/audit', 'listSelect'] as const] : []),
     ['Business settings', '/business-settings', 'edit'] as const,
-    ['Media library', '/media', 'products'] as const,
-    ['Import data', '/imports', 'attachFile'] as const,
+    ...(access.media ? [['Media library', '/media', 'products'] as const] : []),
+    ...(access.imports ? [['Import data', '/imports', 'attachFile'] as const] : []),
     ['Print settings', '/print-settings', 'reports'] as const,
-    ...(session?.account?.role === 'owner' ? [['Income categories', '/money/income-categories', 'category'] as const] : []),
+    ...(session?.account?.role === 'owner' || session?.account?.permissions?.includes('money.manage_categories') ? [['Income categories', '/money/income-categories', 'category'] as const] : []),
+    ...(access.team
+      ? [['Employees and roles', '/team', 'parties'] as const] : []),
     ['Account', '/explore', 'account'] as const,
+    ['Change password', '/password-change', 'account'] as const,
   ];
 
   return <SafeAreaView style={{ flex: 1, backgroundColor: '#F6F8F7' }}><RefreshableScrollView onRefresh={refreshBusinesses} contentContainerStyle={{ alignItems: 'center', padding: 20 }}>

@@ -1,3 +1,4 @@
+import { workspaceAccess } from '@/features/auth/workspace-access';
 import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
@@ -134,7 +135,7 @@ export function ManualStockScreen() {
   return <Page title="Adjust Stock"><RefreshableScrollView onRefresh={refreshChoices} style={{ flex: 1 }} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
     {increase && <><Text style={styles.name}>How is stock coming in?</Text>
       <Pressable style={[styles.card, styles.selected]}><Text>Add Stock Manually</Text></Pressable>
-      {(session?.account?.role === 'owner' || session?.account?.can_manage_purchases) &&
+      {workspaceAccess(session?.account).draftPurchase &&
         <Pressable style={styles.card} onPress={() => router.push(`/purchases/new?locationId=${locationId || ''}`)}><Text>Purchase from Supplier</Text></Pressable>}
       <Text style={styles.muted}>Manual stock changes use the existing adjustment flow.</Text></>}
     <View style={{ flexDirection: 'row', gap: 8 }}><Pressable onPress={() => { setIncrease(true); setFinancialReason(null); }} style={[styles.card, increase && styles.selected]}><Text>Add stock</Text></Pressable><Pressable onPress={() => { setIncrease(false); setFinancialReason(null); }} style={[styles.card, !increase && styles.selected]}><Text>Reduce stock</Text></Pressable></View>

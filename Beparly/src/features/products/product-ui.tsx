@@ -1,3 +1,4 @@
+import { workspaceAccess } from '@/features/auth/workspace-access';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
@@ -82,6 +83,7 @@ export function ProductListScreen() {
   const [error, setError] = useState(''); const [pendingRows, setPendingRows] = useState<{ id: string; name: string; status: string; error: string | null }[]>([]);
   const [pendingStockRows, setPendingStockRows] = useState<{ id: string; status: string; error: string | null; kind: string }[]>([]);
   const [legacyPending, setLegacyPending] = useState(0);
+  const access = workspaceAccess(session?.account);
   const isOwner = session?.account?.role === 'owner';
 
   useEffect(() => {
@@ -165,9 +167,9 @@ export function ProductListScreen() {
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(); void loadSummary(); }} />}
       ListHeaderComponent={<View style={styles.catalogHeader}>
           <ImportShortcut kind="products" />
-          <View style={styles.listControls}><Pressable accessibilityRole="button" onPress={() => router.push('/products/bulk-editor' as Href)} style={styles.controlButton}>
+          {access.editProduct && <View style={styles.listControls}><Pressable accessibilityRole="button" onPress={() => router.push('/products/bulk-editor' as Href)} style={styles.controlButton}>
             <AppSymbol name="edit" size={19} color={palette.primary} /><Text style={styles.controlText}>Bulk editor</Text>
-          </Pressable></View>
+          </Pressable></View>}
           <View style={styles.kpiRow}>
             <Pressable accessibilityRole="button" accessibilityLabel="Show active products" onPress={() => { setActive('true'); setStock('all'); }} style={[styles.kpiCard, active === 'true' && stock === 'all' && styles.kpiSelected]}><AppSymbol name="products" size={18} color={palette.primary} /><Text style={styles.kpiValue}>{summary?.active_products ?? '—'}</Text><Text style={styles.kpiLabel}>Active</Text></Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel="Show low stock products" onPress={() => { setStock('low_stock'); setActive('true'); }} style={[styles.kpiCard, stock === 'low_stock' && styles.kpiSelected]}><AppSymbol name="warning" size={18} color={palette.primary} /><Text style={styles.kpiValue}>{summary?.low_stock ?? '—'}</Text><Text style={styles.kpiLabel}>Low stock</Text></Pressable>
@@ -217,7 +219,7 @@ export function ProductListScreen() {
         <View style={{ flex: 1, minWidth: 0 }}><Text style={styles.rowTitle}>{item.name}</Text><Text style={styles.muted}>{item.sku} · {item.product_type === 'variant' ? `${item.variant_count} variants · ${item.stock_by_unit?.map((row) => `${row.quantity} ${row.unit}`).join(', ') || 'No stock'}` : `Stock ${item.sellable_stock ?? '0'}`}{item.out_of_stock ? ' · Out of stock' : item.low_stock ? ' · Low stock' : ''}{!item.is_active ? ' · Inactive' : ''}</Text></View>
         <Text style={styles.rowPrice}>{money(item.retail_price)}</Text>
       </Pressable>} />
-    <Action label="+ Add Product" onPress={() => router.push('/products/new')} />
+    {access.createProduct && <Action label="+ Add Product" onPress={() => router.push('/products/new')} />}
     <ChoiceModal visible={filterOpen} title="Filter products" onClose={() => setFilterOpen(false)}>
       <Text style={styles.label}>Stock</Text>
       {([['all', 'All stock'], ['in_stock', 'In stock'], ['low_stock', 'Low stock'], ['out_of_stock', 'Out of stock']] as const).map(([value, label]) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: stock === value }} onPress={() => setStock(value)} style={[styles.choiceRow, stock === value && styles.choiceSelected]}><Text style={styles.choiceText}>{label}</Text></Pressable>)}

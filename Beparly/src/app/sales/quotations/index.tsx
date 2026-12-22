@@ -1,3 +1,4 @@
+import { workspaceAccess } from '@/features/auth/workspace-access';
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
@@ -29,7 +30,7 @@ export default function Quotations() {
   }, [session, businessId, search, page, refreshCount]));
   return <SafeAreaView style={styles.safe} edges={['top', 'bottom']}><ScrollView contentContainerStyle={styles.page} refreshControl={<RefreshControl refreshing={loading} onRefresh={() => setRefreshCount((count) => count + 1)} />}>
     <Pressable onPress={() => router.canGoBack() ? router.back() : router.replace('/sales' as Href)}><Text style={styles.link}>‹ Sales</Text></Pressable>
-    <View style={styles.heading}><Text style={styles.title}>Quotations</Text><Pressable accessibilityRole="button" accessibilityLabel="Create quotation" style={styles.primary} onPress={() => setShowTypePicker(true)}><AppSymbol name="plus" size={20} color="#fff" /></Pressable></View>
+    <View style={styles.heading}><Text style={styles.title}>Quotations</Text>{workspaceAccess(session?.account).draftQuotation && <Pressable accessibilityRole="button" accessibilityLabel="Create quotation" style={styles.primary} onPress={() => setShowTypePicker(true)}><AppSymbol name="plus" size={20} color="#fff" /></Pressable>}</View>
     <Text style={styles.hint}>Offers do not reserve stock or create customer dues.</Text>
     <TextInput style={styles.input} placeholder="Search number or customer" value={search} onChangeText={value => { setSearch(value); setPage(1); }} />
     {!!locals.length && <Text style={styles.sectionTitle}>Unfinished drafts</Text>}

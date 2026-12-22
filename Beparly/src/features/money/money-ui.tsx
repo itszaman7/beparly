@@ -71,6 +71,7 @@ function useBusiness() {
 export function MoneyHome() {
   const { token, businessId, owner, permissions } = useBusiness();
   const canViewBalances = owner || !!permissions?.includes('money.balances');
+  const canViewLedger = !!permissions?.includes('money.ledger');
   const canViewHistory = owner || !!permissions?.includes('money.history');
   const [accounts, setAccounts] = useState<MoneyAccount[]>([]);
   const [ledgerAccounts, setLedgerAccounts] = useState<{ id: string; code?: string; name: string; type: string; system_managed?: boolean; balance: string }[]>([]);
@@ -83,18 +84,18 @@ export function MoneyHome() {
   const [historyFilter, setHistoryFilter] = useState<'all' | 'in' | 'out' | 'transfer' | 'expense'>('all');
   const refresh = useCallback(async () => {
     setAccounts([]); setLedgerAccounts([]); setTransactions([]); setAvailable('0');
-    if (!token || !businessId || (!canViewBalances && !canViewHistory)) { setLoading(false); return; }
+    if (!token || !businessId || (!canViewBalances && !canViewLedger && !canViewHistory)) { setLoading(false); return; }
     setLoading(true); setError('');
     try {
       const [money, history] = await Promise.all([
-        canViewBalances ? api.moneyAccounts(token, businessId) : null,
+        canViewBalances ? api.moneyAccounts(token, businessId) : canViewLedger ? api.moneyAccounts(token, businessId, 'ledger') : null,
         canViewHistory ? api.moneyTransactions(token, businessId) : null,
       ]);
       if (money) { setAccounts(money.accounts); setLedgerAccounts(money.ledger_accounts); setAvailable(money.available_money); }
       if (history) setTransactions(history.transactions);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load money.'); }
     finally { setLoading(false); }
-  }, [token, businessId, canViewBalances, canViewHistory]);
+  }, [token, businessId, canViewBalances, canViewLedger, canViewHistory]);
   useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
   async function submitReversal() {
     if (!token || !businessId || !reverseId || !reverseReason.trim()) { setError('Enter a correction reason.'); return; }
@@ -114,6 +115,12 @@ export function MoneyHome() {
   });
   const visibleAccounts = accounts.slice(0, 5);
   const visibleLedgerAccounts = ledgerAccounts.filter((account) => !account.system_managed && !accounts.some((money) => money.name === account.name) || account.code === 'SALES').slice(0, Math.max(0, 5 - visibleAccounts.length));
+  function transactionCard(item: MoneyTransaction) {
+    return <Card key={item.id}><XStack justifyContent="space-between"><YStack flex={1}><Text color={ink} fontWeight="700">{item.kind.replaceAll('_', ' ')}</Text><Text color={muted} fontSize={12}>{item.event_date}{item.reversed ? ' · Reversed' : ''}</Text></YStack><Text color={ink} fontWeight="700">{bdt(item.amount)}</Text></XStack>
+        {item.kind === 'expense' && <Button backgroundColor={palette.primarySoft} onPress={() => router.push(`/money/expense/${item.id}` as Href)}><Text color={green}>View expense and documents</Text></Button>}
+        {(owner || permissions?.includes('money.reverse')) && !item.reversed && !item.kind.startsWith('asset_') && !item.kind.endsWith('_reversal') && <Button backgroundColor="#FFF5E1" onPress={() => { setReverseId(item.id); setReverseReason(''); setReverseCommand(id()); }}><Text color="#8B5E15">Correct this transaction</Text></Button>}
+      </Card>;
+  }
   return <Page title="Money" onRefresh={refresh}>
     {!owner ? loading ? <ActivityIndicator color={green} /> : <>
       <ErrorText message={error} />
@@ -124,6 +131,11 @@ export function MoneyHome() {
         {permissions?.includes('money.manage_accounts') && <Button onPress={() => router.push('/money/accounts')}>Add money account</Button>}
         {permissions?.includes('money.manage_categories') && <Button onPress={() => router.push('/money/income-categories')}>Income categories</Button>}
       </XStack>
+      {permissions?.includes('money.reverse') && !canViewHistory && <Text color={muted}>Ask your administrator for money history access to choose an entry to correct.</Text>}
+      {canViewLedger && !canViewBalances && !error && <Card>
+        <Text color={ink} fontWeight="700">Account history</Text>
+        {accounts.map(account => <Button key={account.id} onPress={() => router.push(`/money/account/${account.id}` as Href)}>{account.name}</Button>)}
+      </Card>}
       {canViewBalances && !error && <Card>
         <Text color={ink} fontWeight="700">Available money · {bdt(available)}</Text>
         {accounts.map(account => permissions?.includes('money.ledger')
@@ -133,7 +145,7 @@ export function MoneyHome() {
       {canViewHistory && !error && <Card>
         <Text color={ink} fontWeight="700">Recent transactions</Text>
         {transactions.length === 0 && <Text color={muted}>No transactions yet.</Text>}
-        {transactions.map(item => <Text key={item.id}>{item.kind.replaceAll('_', ' ')} · {bdt(item.amount)}</Text>)}
+        {transactions.map(transactionCard)}
       </Card>}
     </> : loading ? <ActivityIndicator color={green} /> : <>
       <ErrorText message={error} />
@@ -162,11 +174,9 @@ export function MoneyHome() {
       <Button height={48} borderWidth={1} borderColor={palette.primary} backgroundColor="white" onPress={() => router.push('/money/accounts-list' as Href)}><Text color={green} fontWeight="700">View all money accounts</Text><AppSymbol name="chevron" size={18} color={green} /></Button>
       <Text color={ink} fontSize={18} fontWeight="700" marginTop={8}>Recent transactions</Text>
       <XStack flexWrap="wrap" gap={7}>{(['all', 'in', 'out', 'transfer', 'expense'] as const).map((value) => <Choice key={value} label={value === 'all' ? 'All' : value === 'expense' ? 'Expenses' : value === 'transfer' ? 'Transfers' : value === 'in' ? 'Money In' : 'Money Out'} selected={historyFilter === value} onPress={() => setHistoryFilter(value)} />)}</XStack>
-      {visibleTransactions.length ? visibleTransactions.slice(0, 5).map((item) => <Card key={item.id}><XStack justifyContent="space-between"><YStack flex={1}><Text color={ink} fontWeight="700">{item.kind.replaceAll('_', ' ')}</Text><Text color={muted} fontSize={12}>{item.event_date}{item.reversed ? ' · Reversed' : ''}</Text></YStack><Text color={ink} fontWeight="700">{bdt(item.amount)}</Text></XStack>
-        {item.kind === 'expense' && <Button backgroundColor={palette.primarySoft} onPress={() => router.push(`/money/expense/${item.id}` as Href)}><Text color={green}>View expense and documents</Text></Button>}
-        {!item.reversed && !item.kind.startsWith('asset_') && !item.kind.endsWith('_reversal') && <Button backgroundColor="#FFF5E1" onPress={() => { setReverseId(item.id); setReverseReason(''); setReverseCommand(id()); }}><Text color="#8B5E15">Correct this transaction</Text></Button>}
-      </Card>) : <Card><Text color={muted}>No money movements yet.</Text></Card>}
-      <Modal visible={Boolean(reverseId)} transparent animationType="fade" onRequestClose={() => setReverseId('')}>
+      {visibleTransactions.length ? visibleTransactions.slice(0, 5).map((item) => transactionCard(item)) : <Card><Text color={muted}>No money movements yet.</Text></Card>}
+    </>}
+      <Modal visible={Boolean(reverseId) && (owner || !!permissions?.includes('money.reverse') && canViewHistory)} transparent animationType="fade" onRequestClose={() => setReverseId('')}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <Pressable style={{ flex: 1, justifyContent: 'center', padding: 20, backgroundColor: 'rgba(15, 25, 22, 0.48)' }} onPress={() => setReverseId('')}>
           <Pressable onPress={(event) => event.stopPropagation()} style={{ width: '100%', maxWidth: 480, alignSelf: 'center' }}>
@@ -179,7 +189,6 @@ export function MoneyHome() {
           </Pressable>
         </Pressable></KeyboardAvoidingView>
       </Modal>
-    </>}
   </Page>;
 }
 export function MoneyAccountForm() {
@@ -343,7 +352,7 @@ export function MoneyForm() {
       <Text color={ink} fontWeight="700">{kind === 'expense' ? 'Expense category' : 'Credit to (income account)'}</Text>
       {(kind === 'expense' ? categories : incomeCategories).length === 0 && <Text color={muted}>Create {kind === 'expense' ? 'an expense category' : 'an income account to credit'} before recording this {kind === 'expense' ? 'expense' : 'income'}.</Text>}
       <XStack flexWrap="wrap" gap={8}>{(kind === 'expense' ? categories : incomeCategories).map((item) => <Choice key={item.id} label={item.name} selected={categoryId === item.id} onPress={() => changed(() => setCategoryId(item.id))} />)}</XStack>
-      <XStack gap={8}><Field flex={1} label={kind === 'expense' ? 'New category' : 'New income account'} value={newCategory} onChangeText={setNewCategory} placeholder={kind === 'expense' ? 'e.g. Shop rent' : 'e.g. Delivery income'} /><Button alignSelf="flex-end" backgroundColor="#E5F8F4" onPress={() => void addCategory(kind === 'expense' ? 'expense' : 'income')}><Text color={green}>Add</Text></Button></XStack>
+      {(owner || permissions?.includes('money.manage_categories')) && <XStack gap={8}><Field flex={1} label={kind === 'expense' ? 'New category' : 'New income account'} value={newCategory} onChangeText={setNewCategory} placeholder={kind === 'expense' ? 'e.g. Shop rent' : 'e.g. Delivery income'} /><Button alignSelf="flex-end" backgroundColor="#E5F8F4" onPress={() => void addCategory(kind === 'expense' ? 'expense' : 'income')}><Text color={green}>Add</Text></Button></XStack>}
     </>}
     {kind === 'other_income' && <Card><Text color={ink} fontWeight="700">Entry preview</Text>
       <Text color={ink}>Dr {selectedMoneyAccount?.name ?? 'Choose receiving account'} {bdt(amount || '0')}</Text>

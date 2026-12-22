@@ -1,4 +1,4 @@
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Switch, View } from 'react-native';
 
@@ -114,6 +114,7 @@ function Roles({ token, businessId, businessName }: { token: string; businessId:
     {!!notice && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
     {loading && !loaded ? <ActivityIndicator color={palette.primaryDeep} /> : loaded ? <>
       <AccountAction kind="primary" label="Create role" onPress={() => openEditor('new')} />
+      <AccountAction label="Change employee roles" onPress={() => router.push('/team')} />
       {customRoles.length ? <View style={ui.list}>
         {customRoles.map((role, index) => <View key={role.id}>
           {index > 0 && <View style={ui.divider} />}

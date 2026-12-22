@@ -1,3 +1,4 @@
+import { InventorySettings } from '@/features/stock/inventory-settings';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
@@ -15,8 +16,8 @@ export default function BusinessSettings() {
   const { session, refreshBusinesses } = useAuth();
   const requestedId = businessId ? Number(businessId) : session?.account?.business.id;
   const business = session?.businesses.find((item) => item.id === requestedId);
-  const id = business?.id;
-  const owner = business?.role === 'owner';
+  const id = Number(business?.id);
+  const canEdit = business?.role === 'owner' || !!business?.permissions?.includes('settings.business');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
@@ -27,14 +28,15 @@ export default function BusinessSettings() {
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [message, setMessage] = useState('');
 
+  const token = session?.token;
   const load = useCallback(async () => {
-    if (!session || !id) return;
-    try { const { business } = await api.businessProfile(session.token, id);
+    if (!token || !id) return;
+    try { const { business } = await api.businessProfile(token, id);
       const next = { name: business.name, phone: business.phone ?? '', address: business.address ?? '', showSymbol: business.show_currency_symbol ?? true };
       setName(next.name); setPhone(next.phone); setAddress(next.address); setShowSymbol(next.showSymbol); setSaved(next);
       setLogoUrl(resolveAssetUrl(business.logo_url)); setMessage('');
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not load business settings.'); }
-  }, [session, id]);
+  }, [token, id]);
   useEffect(() => { const timeout = setTimeout(() => { void load(); }, 0); return () => clearTimeout(timeout); }, [load]);
 
   async function chooseLogo() {
@@ -103,26 +105,28 @@ export default function BusinessSettings() {
     <Text style={styles.title}>{business.name}</Text>
     <Text style={styles.muted}>These details appear on sales invoices and receipts. Currency display applies to everyone in this business.</Text>
     <Text style={styles.label}>Shop name</Text>
-    <TextInput value={name} onChangeText={setName} editable={owner && !busy} maxLength={160} style={styles.input} />
+    <TextInput value={name} onChangeText={setName} editable={canEdit && !busy} maxLength={160} style={styles.input} />
     <View style={styles.logoCard}>
       {logoUrl ? <Image source={{ uri: logoUrl }} style={styles.logo} resizeMode="contain" /> : <View style={styles.logoPlaceholder}><Text style={styles.logoPlaceholderText}>No logo</Text></View>}
       <View style={styles.logoActions}>
         <Text style={styles.logoTitle}>Shop logo</Text>
         <Text style={styles.muted}>Shown on invoices and receipts. JPG, PNG or WebP, up to 5 MB.</Text>
-        {owner && <View style={styles.logoButtons}>
+        {canEdit && <View style={styles.logoButtons}>
           <Pressable onPress={() => void chooseLogo()} disabled={busy} style={styles.secondary}><Text style={styles.secondaryText}>{logoUrl ? 'Change logo' : 'Add logo'}</Text></Pressable>
-          <Pressable onPress={() => setLibraryOpen(true)} disabled={busy} style={styles.secondary}><Text style={styles.secondaryText}>Choose from library</Text></Pressable>
+          {(business.role === 'owner' || business.permissions?.includes('media.attach') && business.permissions?.includes('media.view')) && <Pressable onPress={() => setLibraryOpen(true)} disabled={busy} style={styles.secondary}><Text style={styles.secondaryText}>Choose from library</Text></Pressable>}
           {logoUrl && <Pressable onPress={() => void removeLogo()} disabled={busy} style={styles.secondary}><Text style={styles.removeText}>Remove</Text></Pressable>}
         </View>}
       </View>
     </View>
     <Text style={styles.label}>Business phone</Text>
-    <TextInput value={phone} onChangeText={setPhone} editable={owner && !busy} style={styles.input} keyboardType="phone-pad" />
+    <TextInput value={phone} onChangeText={setPhone} editable={canEdit && !busy} style={styles.input} keyboardType="phone-pad" />
     <Text style={styles.label}>Business address</Text>
-    <TextInput value={address} onChangeText={setAddress} editable={owner && !busy} style={[styles.input, styles.address]} multiline />
-    <View style={styles.setting}><View style={styles.settingText}><Text style={styles.label}>Show ৳ currency symbol</Text><Text style={styles.muted}>Hides only the symbol; amounts remain in BDT.</Text></View><Switch value={showSymbol} onValueChange={setShowSymbol} disabled={!owner || busy} /></View>
-    {owner && <Pressable onPress={() => void save()} disabled={busy} style={[styles.save, busy && styles.disabled]}><Text style={styles.saveText}>{busy ? 'Saving…' : 'Save changes'}</Text></Pressable>}
+    <TextInput value={address} onChangeText={setAddress} editable={canEdit && !busy} style={[styles.input, styles.address]} multiline />
+    <View style={styles.setting}><View style={styles.settingText}><Text style={styles.label}>Show ৳ currency symbol</Text><Text style={styles.muted}>Hides only the symbol; amounts remain in BDT.</Text></View><Switch value={showSymbol} onValueChange={setShowSymbol} disabled={!canEdit || busy} /></View>
+    {canEdit && <Pressable onPress={() => void save()} disabled={busy} style={[styles.save, busy && styles.disabled]}><Text style={styles.saveText}>{busy ? 'Saving…' : 'Save changes'}</Text></Pressable>}
     {message ? <Text style={styles.message}>{message}</Text> : null}
+    {(business.role === 'owner' || business.permissions?.includes('settings.inventory')) &&
+      <InventorySettings key={business.id} token={session.token} businessId={business.id} />}
   </RefreshableScrollView></SafeAreaView>;
 }
 

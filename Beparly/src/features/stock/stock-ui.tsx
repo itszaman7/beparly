@@ -1,3 +1,4 @@
+import { workspaceAccess } from '@/features/auth/workspace-access';
 import { randomUUID } from 'expo-crypto';
 import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
@@ -195,19 +196,23 @@ export function LocationDetailsScreen() {
   const [inventoryOpen, setInventoryOpen] = useState(true);
   const [inventoryHelpOpen, setInventoryHelpOpen] = useState(false);
   const location = state?.location;
+  const access = workspaceAccess(session?.account);
+  const canViewStock = !!access.stockAction('view');
+  const canViewLogs = !!access.stockAction('movements');
   const loadOverview = useCallback(async () => {
     if (!token || !businessId || !Number.isSafeInteger(locationId) || locationId < 1) return;
     const currentRequest = ++requestId.current;
     setDataLoading(true);
     try {
       const [overviewResult, movementResult] = await Promise.all([
-        api.locationOverview(token, businessId, locationId), api.locationRecentMovements(token, businessId, locationId, 1),
+        canViewStock ? api.locationOverview(token, businessId, locationId) : null,
+        canViewLogs ? api.locationRecentMovements(token, businessId, locationId, 1) : { movements: [], next_page: null },
       ]);
       if (currentRequest !== requestId.current) return;
       setOverview(overviewResult); setMovements(movementResult.movements); setNextPage(movementResult.next_page); setDataError('');
     } catch (cause) { if (currentRequest === requestId.current) setDataError(cause instanceof Error ? cause.message : 'Could not load inventory.'); }
     finally { if (currentRequest === requestId.current) setDataLoading(false); }
-  }, [token, businessId, locationId]);
+  }, [token, businessId, locationId, canViewStock, canViewLogs]);
   useFocusEffect(useCallback(() => { void loadOverview(); return () => { requestId.current += 1; }; }, [loadOverview]));
   async function viewMore() {
     if (!token || !businessId || !nextPage || moreBusy) return;
@@ -237,17 +242,17 @@ export function LocationDetailsScreen() {
         {location.is_default && <View style={styles.defaultMark}><AppSymbol name="default" size={17} color={palette.amber} /><Text style={styles.defaultText}>Default</Text></View>}
       </View>
       {dataLoading && !overview ? <View style={styles.loading}><ActivityIndicator color={palette.primary} /><Text style={styles.muted}>Loading inventory…</Text></View> :
-        overview && <View style={styles.locationKpiGrid}>
+        canViewStock && overview && <View style={styles.locationKpiGrid}>
           <View style={styles.locationKpi}><View style={[styles.kpiIcon, { backgroundColor: palette.primarySoft }]}><AppSymbol name="price" size={21} color={palette.primaryDeep} /></View><Text style={styles.locationKpiValue}>{formatBdt(overview.summary.inventory_value)}</Text><Text style={styles.locationKpiLabel}>Inventory cost value</Text></View>
           <View style={styles.locationKpi}><View style={[styles.kpiIcon, { backgroundColor: palette.blueSoft }]}><AppSymbol name="products" size={21} color={palette.blue} /></View><Text style={styles.locationKpiValue}>{overview.summary.sku_count}</Text><Text style={styles.locationKpiLabel}>SKUs</Text></View>
           <View style={styles.locationKpi}><View style={[styles.kpiIcon, { backgroundColor: palette.amberSoft }]}><AppSymbol name="warning" size={21} color={palette.amber} /></View><Text style={styles.locationKpiValue}>{overview.summary.low_stock_count}</Text><Text style={styles.locationKpiLabel}>Low stock variants</Text></View>
           <View style={styles.locationKpi}><View style={[styles.kpiIcon, { backgroundColor: palette.roseSoft }]}><AppSymbol name="batch" size={21} color={palette.rose} /></View><Text style={styles.locationKpiValue}>{overview.summary.expiring_soon_count}</Text><Text style={styles.locationKpiLabel}>Nearing expiry</Text></View>
         </View>}
       <View style={styles.detailActionGrid}>
-        {(session?.account?.role === 'owner' || session?.account?.can_manage_purchases) &&
+        {workspaceAccess(session?.account).draftPurchase &&
           <DetailAction label="Purchase from Supplier" icon="purchase" color={palette.orange} background={palette.orangeSoft}
             onPress={() => router.push(`/purchases/new?locationId=${locationId}` as Href)} />}
-        {(['transfer', 'adjustment', 'waste'] as const).map((action) =>
+        {(['transfer', 'adjustment', 'waste'] as const).filter(action => access.stockAction(action === 'adjustment' ? 'adjust' : action)).map((action) =>
           <DetailAction key={action} icon={action} label={action === 'transfer' ? 'Transfer stock' : action === 'adjustment' ? 'Adjust stock' : 'Record waste'}
             color={action === 'transfer' ? palette.orange : action === 'adjustment' ? palette.amber : palette.rose}
             background={action === 'transfer' ? palette.orangeSoft : action === 'adjustment' ? palette.amberSoft : palette.roseSoft}
@@ -269,7 +274,7 @@ export function LocationDetailsScreen() {
           </View>
         </View>}
       </>}
-      {overview && <View style={styles.inventoryPanel}>
+      {canViewStock && overview && <View style={styles.inventoryPanel}>
           <View style={styles.inventoryHeading}>
             <Pressable accessibilityRole="button" accessibilityLabel={`${location.type === 'warehouse' ? 'Warehouse' : 'Shop'} inventory`} accessibilityState={{ expanded: inventoryOpen }} onPress={() => setInventoryOpen(!inventoryOpen)} style={styles.inventoryToggle}>
               <AppSymbol name="products" size={20} color={palette.primaryDeep} /><Text style={styles.inventoryTitle}>{location.type === 'warehouse' ? 'Warehouse' : 'Shop'} inventory</Text><Text style={styles.listCount}>{overview.inventory.length}</Text>
@@ -283,7 +288,7 @@ export function LocationDetailsScreen() {
           </> : <Text style={styles.emptyInventory}>No products stocked here yet.</Text>)}
         </View>}
       {!!error && <Message title="Could not update storage unit" detail={error} />}
-      <View style={styles.logsPanel}><Text style={styles.logsTitle}>Recent stock logs</Text>
+      {canViewLogs && <View style={styles.logsPanel}><Text style={styles.logsTitle}>Recent stock logs</Text>
         {movements.length ? movements.map((movement) => <View key={movement.id} style={styles.logRow}>
           <View style={styles.logIcon}><AppSymbol name="movements" size={19} color={palette.blue} /></View>
           <View style={styles.logCopy}><Text style={styles.logType}>{movement.type.replace(/_/g, ' ')}</Text>
@@ -292,7 +297,7 @@ export function LocationDetailsScreen() {
           <Text style={styles.logQuantity}>{Number(movement.quantity_change) > 0 ? '+' : ''}{trimQuantity(movement.quantity_change)} {movement.unit}</Text>
         </View>) : !dataLoading && !dataError && <Text style={styles.emptyInventory}>No stock logs yet.</Text>}
         {nextPage && <Pressable accessibilityRole="button" disabled={moreBusy} onPress={() => void viewMore()} style={styles.moreLogs}><Text style={styles.moreLogsText}>{moreBusy ? 'Loading…' : 'View 10 more logs'}</Text><AppSymbol name="down" size={18} color={palette.primaryDeep} /></Pressable>}
-      </View>
+      </View>}
       {!!dataError && <Message title="Inventory unavailable" detail={dataError} retry={() => void loadOverview()} />}
     </>}
   </Page>;

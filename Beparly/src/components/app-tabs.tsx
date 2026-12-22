@@ -1,3 +1,4 @@
+import { workspaceAccess } from '@/features/auth/workspace-access';
 import { usePathname } from 'expo-router';
 import { Tabs, TabList, TabTrigger, TabSlot, type TabListProps, type TabTriggerSlotProps } from 'expo-router/ui';
 import { useEffect, useState } from 'react';
@@ -16,7 +17,7 @@ import { blurWebFocus } from '@/utils/web-focus';
 export default function AppTabs() {
   const pathname = usePathname();
   const { session } = useAuth();
-  const financeVisible = session?.account?.role === 'owner';
+  const { owner, money: financeVisible } = workspaceAccess(session?.account);
   const count = financeVisible ? 5 : 4;
   const selected = pathname === '/sales-hub' ? 1 : pathname === '/inventory' ? 2 :
     pathname === '/finance' && financeVisible ? 3 : pathname === '/more' || pathname === '/explore' ? count - 1 : 0;
@@ -29,7 +30,7 @@ export default function AppTabs() {
           <TabTrigger name="index" href="/" asChild><TabButton label="Home" icon="home" /></TabTrigger>
           <TabTrigger name="sales-hub" href="/sales-hub" asChild><TabButton label="Sales" icon="sale" /></TabTrigger>
           <TabTrigger name="inventory" href="/inventory" asChild><TabButton label="Inventory" icon="stock" /></TabTrigger>
-          {financeVisible && <TabTrigger name="finance" href="/finance" asChild><TabButton label="Finance" icon="money" /></TabTrigger>}
+          {financeVisible && <TabTrigger name="finance" href="/finance" asChild><TabButton label={owner ? 'Finance' : 'Money'} icon="money" /></TabTrigger>}
           <TabTrigger name="more" href="/more" asChild><TabButton label="More" icon="account" /></TabTrigger>
         </AppTabList>
       </TabList>

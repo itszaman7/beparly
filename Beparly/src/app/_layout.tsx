@@ -46,7 +46,7 @@ function Navigation() {
   }, []);
   useEffect(() => {
     if (restoring || restoreError || !rootNavigationState?.key) return;
-    const authRoute = segments[0] === 'sign-in' || segments[0] === 'register';
+    const authRoute = segments[0] === 'sign-in' || segments[0] === 'register' || segments[0] === 'password-change';
     if (!session && !authRoute) void router.replace('/sign-in');
     if (session && segments[0] === 'sign-in') void router.replace('/');
   }, [restoreError, restoring, rootNavigationState?.key, session, segments]);
@@ -76,6 +76,7 @@ function Navigation() {
             <Stack.Screen name="print-settings" />
             <Stack.Screen name="sign-in" />
             <Stack.Screen name="register" />
+            <Stack.Screen name="password-change" />
           </Stack></ResponsiveShell>
           {showLoading && <View style={StyleSheet.absoluteFill}><SuspenseFallback /></View>}
           {!showLoading && restoreError && (

@@ -34,6 +34,7 @@ export default function VariantDetailScreen() {
   const [help, setHelp] = useState<{ title: string; message: string } | null>(null);
   const [loading, setLoading] = useState(true); const [error, setError] = useState('');
 
+  const stockUserId = session?.user.id ?? 0;
   const load = useCallback(async () => {
     if (!token || !businessId || !id || !variantId) return;
     setLoading(true);
@@ -45,12 +46,12 @@ export default function VariantDetailScreen() {
       ]);
       setVariant(result.variant); setStock(result.stock); setProduct(parent.product); setCategories(categoryResult.categories);
       setBatches(batchResult.batches); setMovements(movementResult.movements); setUnits(unitResult.units); setError('');
-      for (const location of result.stock.locations) await cacheConfirmedStock(session?.user.id ?? 0, businessId, id, variantId, location.id, undefined, location.quantity);
+      for (const location of result.stock.locations) await cacheConfirmedStock(stockUserId, businessId, id, variantId, location.id, undefined, location.quantity);
       for (const batch of batchResult.batches) if (batch.location_id !== null)
-        await cacheConfirmedStock(session?.user.id ?? 0, businessId, id, variantId, batch.location_id, batch.id, batch.physical);
+        await cacheConfirmedStock(stockUserId, businessId, id, variantId, batch.location_id, batch.id, batch.physical);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load variant.'); }
     finally { setLoading(false); }
-  }, [token, businessId, id, variantId, session?.user.id]);
+  }, [token, businessId, id, variantId, stockUserId]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   const categoryPath = (() => {

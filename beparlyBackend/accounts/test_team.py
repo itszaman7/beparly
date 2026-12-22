@@ -237,6 +237,35 @@ class MembershipStatusTests(TestCase):
         self.assertEqual(self.client.get(root + f'batch/documents/invoice/?output=print&id={own.pk}&id={other.pk}',
                                         **headers).status_code, 404)
 
+    def test_reassigning_employee_changes_money_access_for_existing_session(self):
+        from .models import TeamRole
+        from audit.models import AuditEvent
+
+        business = Business.objects.create(name='Shop')
+        owner = User.objects.create_user('01712345678')
+        employee = User.objects.create_user('01812345678')
+        BusinessMember.objects.create(business=business, user=owner, role='owner')
+        basic = TeamRole.objects.create(business=business, name='Basic')
+        ledger = TeamRole.objects.create(business=business, name='Ledger', permissions=['money.ledger'])
+        BusinessMember.objects.create(business=business, user=employee, role='employee', team_role=basic)
+        headers = {'HTTP_AUTHORIZATION': f'Bearer {AuthSession.issue(employee)}'}
+        owner_headers = {'HTTP_AUTHORIZATION': f'Bearer {AuthSession.issue(owner)}'}
+        root = f'/api/v1/businesses/{business.pk}/'
+        path = root + f'employees/{employee.pk}/role/'
+        choices = root + 'money/accounts/?purpose=ledger'
+        self.assertEqual(self.client.get(choices, **headers).status_code, 403)
+        for role in (ledger, ledger):
+            self.assertEqual(self.client.patch(path, {'role_id': role.pk}, content_type='application/json',
+                                               **owner_headers).status_code, 200)
+        self.assertEqual(AuditEvent.objects.filter(business=business, action='role_assigned').count(), 1)
+        profile = self.client.get('/api/v1/auth/me/', **headers).json()['businesses'][0]
+        self.assertEqual(profile['permissions'], ['money.ledger'])
+        self.assertNotIn('balance', self.client.get(choices, **headers).json()['accounts'][0])
+        self.assertEqual(self.client.get(root + 'money/accounts/', **headers).status_code, 403)
+        self.assertEqual(self.client.patch(path, {'role_id': basic.pk}, content_type='application/json',
+                                           **owner_headers).status_code, 200)
+        self.assertEqual(self.client.get(choices, **headers).status_code, 403)
+
     def test_money_history_grant_does_not_allow_balances_or_posting(self):
         from .models import TeamRole
 
